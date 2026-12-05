@@ -11,7 +11,7 @@ wifi_state()     { [ "$(nmcli radio wifi 2>/dev/null)" = enabled ] && echo on ||
 bt_state()       { bluetoothctl show 2>/dev/null | grep -q 'Powered: yes' && echo on || echo off; }
 caffeine_state() { pgrep -f 'systemd-inhibit --what=idle --who=niri-caffeine' >/dev/null 2>&1 && echo on || echo off; }
 airplane_state() { rfkill list 2>/dev/null | grep -q 'Soft blocked: yes' && echo on || echo off; }
-profile()        { powerprofilesctl get 2>/dev/null || echo n/a; }
+profile()        { "$HOME/.local/bin/niri-power-profile" get 2>/dev/null || echo n/a; }
 night_state()    { pgrep -x wlsunset >/dev/null && echo on || echo off; }
 
 choice=$(
@@ -27,6 +27,7 @@ choice=$(
         "System ▸ Airplane mode toggle (now $(airplane_state))${ICON}airplane-mode" \
         "System ▸ Caffeine toggle (now $(caffeine_state))${ICON}caffeine" \
         "System ▸ Night light toggle (now $(night_state))${ICON}night-light" \
+        "System ▸ About this system${ICON}computer" \
         "System ▸ Notifications DND toggle${ICON}notifications" \
         "Audio ▸ Volume / mute${ICON}audio-volume-high" \
         "Audio ▸ Output device…${ICON}audio-speakers" \
@@ -36,6 +37,7 @@ choice=$(
         "Power ▸ Profile: $(profile) (click to cycle)${ICON}battery" \
         "Power ▸ Power menu…${ICON}system-shutdown" \
         "Power ▸ Suspend${ICON}system-suspend" \
+        "Power ▸ Hibernate${ICON}system-suspend" \
         "Session ▸ Lock${ICON}system-lock-screen" \
         "Session ▸ Log out${ICON}system-log-out" \
         "Session ▸ Reboot…${ICON}system-reboot" \
@@ -64,6 +66,7 @@ case "$item" in
     "Airplane"*)            if [ "$(airplane_state)" = on ]; then rfkill unblock all; notify "Airplane off"; else rfkill block all; notify "Airplane on"; fi ;;
     "Caffeine"*)            "$HOME/.local/bin/niri-caffeine" ;;
     "Night light"*)         if pgrep -x wlsunset >/dev/null; then pkill -x wlsunset; notify "Night light off"; else setsid wlsunset -t 4000 -T 6500 >/dev/null 2>&1 </dev/null & disown; notify "Night light on"; fi ;;
+    "About this system"*)   "$HOME/.local/bin/niri-about" ;;
     "Notifications"*)       makoctl mode -t do-not-disturb >/dev/null 2>&1 && notify "Notifications" "DND toggled" ;;
     "Volume / mute"*)       "$HOME/.local/bin/niri-volume-menu" ;;
     "Output device"*)       "$HOME/.local/bin/niri-volume-menu" ;;
@@ -76,9 +79,10 @@ case "$item" in
             balanced)    next=power-saver ;;
             *)           next=performance ;;
         esac
-        powerprofilesctl set "$next" >/dev/null 2>&1 && notify "Power profile" "$next" ;;
+        "$HOME/.local/bin/niri-power-profile" set "$next" >/dev/null 2>&1 && notify "Power profile" "$next" ;;
     "Power menu"*)          "$HOME/.local/bin/niri-power-menu" ;;
     "Suspend")              systemctl suspend ;;
+    "Hibernate")            "$HOME/.local/bin/niri-confirm-power" hibernate ;;
     "Lock")                 "$HOME/.local/bin/niri-lock" ;;
     "Log out")              niri msg action quit ;;
     "Reboot…")              "$HOME/.local/bin/niri-confirm-power" reboot ;;

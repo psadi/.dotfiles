@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# Clamshell mode on AC.
+#
+# Triggered by niri switch-events:
+#   lid-close -> if on AC and on a trusted desk connection (home Wi-Fi,
+#                Ethernet, or docked): stay awake, lock, keep the tailnet
+#                responsive. Otherwise suspend, like a normal lid close.
+#   lid-open  -> undo the clamshell changes.
+#   guard     -> transient user service: suspend if AC disappears while the
+#                lid is still closed (so it cannot drain in a bag).
+#
+# On battery, logind's HandleLidSwitch=suspend does the normal thing.
+set -uo pipefail
+
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/clamshell"
+MARKER="$STATE_DIR/active"
+PS_FILE="$STATE_DIR/powersave"
+AFK_STATE="${XDG_STATE_HOME:-$HOME/.local/state}/afk/state"
+TRUSTED_WIFI="${CLAMSHELL_WIFI:-ctos}"
+AC=/sys/class/power_supply/AC/online
+
+have()   { command -v "$1" >/dev/null 2>&1; }
+notify() { have notify-send && notify-send -a niri "$1" "${2:-}" 2>/dev/null || true; }
+on_ac()  { [ "$(cat "$AC" 2>/dev/null)" = "1" ]; }
+lid_closed() { grep -qs closed /proc/acpi/button/lid/*/state; }
+docked() { busctl get-property org.freedesktop.login1 /org/freedesktop/login1 \
+  org.freedesktop.login1.Manager Docked 2>/dev/null | awk '{print $2}'; }
+
+active_conn() { # name<TAB>type<TAB>device
+  nmcli -t -f NAME,TYPE,DEVICE connection show --active 2>/dev/null |
+    awk -F: '$2=="802-11-wireless" || $2=="802-3-ethernet" {print $1"\t"$2"\t"$3; exit}'
+}
+
+# Sets CON / CON_TYPE / CON_DEV and decides whether this is a trusted desk.
+trusted_conn() {
+  local line ssid
+  line=$(active_conn)
+  [ -n "$line" ] || return 1
+  IFS=$'\t' read -r CON CON_TYPE CON_DEV <<<"$line"
+  [ "$(docked)" = "true" ] && return 0
+  [ "$CON_TYPE" = "802-3-ethernet" ] && return 0
+  if [ "$CON_TYPE" = "802-11-wireless" ]; then
+    ssid=$(nmcli -t -f ACTIVE,SSID dev wifi 2>/dev/null | awk -F: '$1=="yes"{print $2; exit}')
+    [ "$ssid" = "$TRUSTED_WIFI" ] && return 0
+  fi
+  return 1
+}
+
+ps_value() { nmcli -g 802-11-wireless.powersave connection show "$1" 2>/dev/null | head -1; }
+
+start_guard() {
+  systemctl --user stop clamshell-guard 2>/dev/null || true
+  systemd-run --user --unit=clamshell-guard --collect \
+    "$HOME/.local/bin/niri-clamshell" guard >/dev/null 2>&1 || true
+}
+
+do_close() {
+  # On battery: let logind handle it (HandleLidSwitch=suspend).
+  on_ac || exit 0
+
+  if [ -f "$MARKER" ]; then
+    start_guard
+    exit 0
+  fi
+
+  if ! trusted_conn; then
+    # AC, but not on a trusted desk connection: behave like a normal lid close.
+    systemctl suspend
+    exit 0
+  fi
+
+  mkdir -p "$STATE_DIR"
+  date -Is >"$MARKER"
+
+  # Keep the tailnet responsive: disable Wi-Fi powersave in the profile and
+  # remember the old value so lid-open can put it back.
+  if [ "$CON_TYPE" = "802-11-wireless" ]; then
+    local prev
+    prev=$(ps_value "$CON")
+    printf '%s\t%s\n' "$CON" "$prev" >"$PS_FILE"
+    nmcli connection modify "$CON" 802-11-wireless.powersave 2 >/dev/null 2>&1 || true
+    # Runtime change needs root; best-effort (profile change applies on reconnect).
+    sudo -n iw dev "$CON_DEV" set power_save off >/dev/null 2>&1 || true
+  fi
+
+  notify "Clamshell on" "AC + ${CON} — awake, locked, Tailscale reachable"
+
+  # Lock the console; SSH keeps working.
+  if [ "${CLAMSHELL_NO_LOCK:-0}" != "1" ] && have niri-lock; then
+    setsid -f "$HOME/.local/bin/niri-lock" >/dev/null 2>&1 || true
+  fi
+
+  start_guard
+}
+
+do_open() {
+  [ -f "$MARKER" ] || exit 0
+
+  systemctl --user stop clamshell-guard 2>/dev/null || true
+
+  if [ -f "$PS_FILE" ]; then
+    local con prev
+    IFS=$'\t' read -r con prev <"$PS_FILE"
+    if [ -n "$con" ] && [ -n "$prev" ]; then
+      nmcli connection modify "$con" 802-11-wireless.powersave "$prev" >/dev/null 2>&1 || true
+    fi
+    rm -f "$PS_FILE"
+  fi
+
+  rm -f "$MARKER"
+  notify "Clamshell off" "lid opened"
+}
+
+do_guard() {
+  # Runs as a transient user service; exits after one suspend.
+  while :; do
+    sleep 60
+    [ -f "$MARKER" ] || exit 0
+    on_ac && continue
+    lid_closed || exit 0
+    [ -f "$AFK_STATE" ] && exit 0   # manual "afk on" wins
+    systemctl suspend
+    exit 0
+  done
+}
+
+case "${1:-}" in
+  close) do_close ;;
+  open)  do_open ;;
+  guard) do_guard ;;
+  *) echo "usage: $0 close|open|guard" >&2; exit 2 ;;
+esac

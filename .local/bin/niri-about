@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# About this system — a compact summary shown in a fuzzel dmenu.
+# Select a row to copy it; "[ Copy all ]" copies the whole block.
+# Run with --print to dump the same text to a terminal.
+set -euo pipefail
+
+# --- gather ---------------------------------------------------------------
+host=$(hostname 2>/dev/null || echo '?')
+vendor=$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null || true)
+sku=$(cat /sys/class/dmi/id/product_name 2>/dev/null || true)
+model=$(cat /sys/class/dmi/id/product_version 2>/dev/null || true)
+os=$(grep -s '^PRETTY_NAME=' /etc/os-release | cut -d= -f2- | tr -d '"')
+kernel=$(uname -r)
+bios=$(cat /sys/class/dmi/id/bios_version 2>/dev/null || true)
+bios_date=$(cat /sys/class/dmi/id/bios_date 2>/dev/null || true)
+uptime_h=$(uptime -p 2>/dev/null | sed 's/^up //')
+load=$(awk '{print $1}' /proc/loadavg 2>/dev/null || true)
+
+cpu=$(awk -F: '/^model name/{gsub(/^ +/,"",$2);print $2;exit}' /proc/cpuinfo)
+cores=$(lscpu 2>/dev/null | awk -F: '/^Core\(s\) per socket:/{gsub(/ /,"",$2);print $2;exit}')
+threads=$(nproc --all 2>/dev/null || nproc)
+freq=$(awk '/^cpu MHz/{printf "%.0f",$4;exit}' /proc/cpuinfo 2>/dev/null || true)
+gov=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo '?')
+pstate=$(cat /sys/devices/system/cpu/amd_pstate/status 2>/dev/null || true)
+gpu=$(lspci 2>/dev/null | awk -F': ' '/VGA|3D|Display/{print $2;exit}' \
+      | sed -E 's/Advanced Micro Devices, Inc\. \[AMD\/ATI\] /AMD /; s/ \(rev .*\)$//')
+
+mem=$(free -h 2>/dev/null | awk '/^Mem:/{print $3" / "$2}')
+swap=$(free -h 2>/dev/null | awk '/^Swap:/{print $3" / "$2}')
+disk=$(df -h / 2>/dev/null | awk 'NR==2{print $3" / "$2" ("$5")"}')
+
+bat=/sys/class/power_supply/BAT0
+batpct=$(cat "$bat/capacity" 2>/dev/null || echo '?')
+batstate=$(cat "$bat/status" 2>/dev/null || echo '?')
+ef=$(cat "$bat/energy_full" 2>/dev/null || true)
+efd=$(cat "$bat/energy_full_design" 2>/dev/null || true)
+cycles=$(cat "$bat/cycle_count" 2>/dev/null || true)
+bat_health=$(awk -v f="$ef" -v d="$efd" 'BEGIN{if(d>0) printf "%.0f%%", f/d*100; else print "?"}')
+bat_wh=$(awk -v f="$ef" -v d="$efd" 'BEGIN{if(f>0&&d>0) printf "%.1f/%.1f Wh", f/1e6, d/1e6}')
+cl_start=$(cat "$bat/charge_control_start_threshold" 2>/dev/null || true)
+cl_end=$(cat "$bat/charge_control_end_threshold" 2>/dev/null || true)
+
+iface=$(ip -4 route show default 2>/dev/null | awk '{print $5;exit}')
+ip4=$(ip -4 -o addr show dev "${iface:-lo}" 2>/dev/null | awk '{print $4;exit}')
+ts4=$(tailscale ip -4 2>/dev/null | head -1 || true)
+
+session=$(niri --version 2>/dev/null | head -1 | sed 's/ (.*//' || true)
+
+# --- format ---------------------------------------------------------------
+lines=(
+  "Host     ${host} · ${vendor:-?} ${sku:-?} (${model:-?})"
+  "OS       ${os} · Linux ${kernel}"
+  "BIOS     ${bios:-?}${bios_date:+ · ${bios_date}}"
+  "Uptime   ${uptime_h:-?} · load ${load:-?}"
+  "CPU      ${cpu:-?}"
+  "Cores    ${cores:-?}C/${threads}T @ ${freq:-?} MHz · ${pstate:-?} ${gov}"
+  "GPU      ${gpu:-?}"
+  "Memory   ${mem:-?}"
+  "Swap     ${swap:-?} (zram + disk)"
+  "Disk     ${disk:-?}"
+  "Battery  ${batpct}% ${batstate}${bat_wh:+ · ${bat_wh} (${bat_health})}${cycles:+ · ${cycles} cycles}"
+  "Limit    ${cl_start:-?}/${cl_end:-?}%"
+  "Network  ${iface:-?} ${ip4:-?}${ts4:+ · tailscale ${ts4}}"
+  "Session  ${session:-?} · Wayland"
+)
+
+if [ "${1:-}" = "--print" ]; then
+  printf '%s\n' "${lines[@]}"
+  exit 0
+fi
+
+choice=$(printf '%s\n' "${lines[@]}" "[ Copy all ]" \
+  | fuzzel --dmenu --prompt "system> " --lines 22 --width 78) || exit 0
+[ -n "$choice" ] || exit 0
+
+if [ "$choice" = "[ Copy all ]" ]; then
+  printf '%s\n' "${lines[@]}" | wl-copy
+  notify-send -a niri "System info" "copied to clipboard" 2>/dev/null || true
+else
+  printf '%s' "$choice" | wl-copy
+  notify-send -a niri "System info" "copied" 2>/dev/null || true
+fi

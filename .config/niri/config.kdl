@@ -17,8 +17,9 @@ input {
 }
 
 // ── Outputs ──────────────────────────────────────────────────────────────────
-// Auto-detected layout: eDP-1 (laptop, left) + DP-1 (external, right).
-// Positions are logical pixels; eDP-1 is 1920/1.25 = 1536 wide.
+// Layout: DP-1 (external) sits above eDP-1 (laptop), centred horizontally.
+// Positions are logical pixels; eDP-1 is 1920/1.25 = 1536 wide (960 tall),
+// DP-1 is 2560 wide, so x = (1536 - 2560) / 2 = -512.
 output "eDP-1" {
     scale 1.25
     position x=0 y=0
@@ -27,7 +28,7 @@ output "eDP-1" {
 
 output "DP-1" {
     scale 1
-    position x=1536 y=0
+    position x=-512 y=-1440
 }
 
 // Screenshots land here (niri expands %-style strftime).
@@ -65,6 +66,14 @@ spawn-at-startup "waybar"
 
 // Static wallpaper
 spawn-sh-at-startup "exec $HOME/.local/bin/niri-wallpaper"
+
+// ── Lid / clamshell ──────────────────────────────────────────────────────────
+// Lid close on AC + a trusted desk connection: stay awake, lock, keep the
+// tailnet reachable. Anything else falls back to a normal suspend.
+switch-events {
+    lid-close { spawn "sh" "-c" "$HOME/.local/bin/niri-clamshell close"; }
+    lid-open  { spawn "sh" "-c" "$HOME/.local/bin/niri-clamshell open"; }
+}
 
 // ── Keybindings ──────────────────────────────────────────────────────────────
 binds {

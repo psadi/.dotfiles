@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=About This System
+Comment=CPU, cores, memory, disk, battery and OS details
+Exec=/home/adithyaps/.local/bin/niri-about
+Icon=computer
+Terminal=false
+Categories=System;
+Keywords=about;system;info;cpu;cores;memory;ram;disk;battery;specs;

@@ -1,14 +1,21 @@
 #!/usr/bin/env bash
-# Ask for confirmation (fuzzel) before power off / reboot.
-# Usage: niri-confirm-power poweroff|reboot
+# Ask for confirmation (fuzzel) before power off / reboot / hibernate.
+# Usage: niri-confirm-power poweroff|reboot|hibernate
 set -euo pipefail
 
-action="${1:?usage: niri-confirm-power poweroff|reboot}"
+action="${1:?usage: niri-confirm-power poweroff|reboot|hibernate}"
 case "$action" in
-    poweroff) label="Power off"; cmd=(systemctl poweroff) ;;
-    reboot)   label="Reboot";    cmd=(systemctl reboot) ;;
-    *) echo "usage: niri-confirm-power poweroff|reboot" >&2; exit 2 ;;
+    poweroff)  label="Power off"; cmd=(systemctl poweroff) ;;
+    reboot)    label="Reboot";    cmd=(systemctl reboot) ;;
+    hibernate) label="Hibernate"; cmd=(systemctl hibernate) ;;
+    *) echo "usage: niri-confirm-power poweroff|reboot|hibernate" >&2; exit 2 ;;
 esac
 
 choice=$(printf 'No\nYes\n' | fuzzel --dmenu --prompt "$label? " --lines 2) || exit 0
-[ "$choice" = "Yes" ] && exec "${cmd[@]}"
+[ "$choice" = "Yes" ] || exit 0
+
+if ! "${cmd[@]}"; then
+    msg="See the journal for details."
+    [ "$action" = hibernate ] && msg="Check: journalctl -b -1 | grep -i hibernat"
+    command -v notify-send >/dev/null 2>&1 && notify-send -a niri "$label failed" "$msg"
+fi

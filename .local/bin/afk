@@ -1,0 +1,624 @@
+#!/usr/bin/env bash
+# afk - put this machine in a state that survives being left alone.
+#
+#   afk status            check readiness (default)
+#   afk on [--lock]       make it reachable and un-suspendable
+#   afk off               undo everything "on" changed
+#
+# "on" does the things that bit us the first time:
+#   - enables Tailscale SSH (falls back to sshd) so you can get a shell
+#   - pins the lid switch to "ignore" so closing it can't suspend
+#   - disables WiFi powersave on the active connection
+#   - unmutes audio via audio-fix
+#   - optionally locks the session
+#
+# Every change is recorded in $XDG_STATE_HOME/afk/state so "off" can put the
+# previous values back. Idempotent: running "on" twice is a no-op.
+#
+# Notes:
+#   - Privileged steps use sudo; run it from a terminal you can type into.
+#   - Logind config changes only take effect at next boot (or a logind
+#     restart, which can kill the session - deliberately not done here).
+
+set -uo pipefail
+
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/afk"
+STATE="$STATE_DIR/state"
+LID_DROPIN="/etc/systemd/logind.conf.d/10-afk-lid.conf"
+
+if [ -t 1 ]; then
+  R=$'\e[31m' G=$'\e[32m' Y=$'\e[33m' B=$'\e[34m' D=$'\e[2m' N=$'\e[0m'
+else
+  R= G= Y= B= D= N=
+fi
+
+ok()   { printf '  %s✓%s %s\n' "$G" "$N" "$*"; }
+warn() { printf '  %s!%s %s\n' "$Y" "$N" "$*"; }
+bad()  { printf '  %s✗%s %s\n' "$R" "$N" "$*"; }
+note() { printf '  %s·%s %s\n' "$D" "$N" "$*"; }
+head_() { printf '\n%s%s%s\n' "$B" "$*" "$N"; }
+
+have() { command -v "$1" >/dev/null 2>&1; }
+is_root() { [ "$(id -u)" -eq 0 ]; }
+asroot() { if is_root; then "$@"; else sudo "$@"; fi; }
+
+die() { printf '%safk: %s%s\n' "$R" "$*" "$N" >&2; exit 1; }
+
+# --- plumbing --------------------------------------------------------------
+
+DRY=0
+run() {
+  if [ "$DRY" -eq 1 ]; then
+    printf '  %s[dry]%s %s\n' "$D" "$N" "$*"
+  else
+    "$@"
+  fi
+}
+
+prime_sudo() {
+  is_root && return 0
+  [ "$DRY" -eq 1 ] && return 0
+  sudo -v || die "sudo authentication failed"
+}
+
+# --- probes ----------------------------------------------------------------
+
+ts_json() { tailscale status --json 2>/dev/null; }
+
+ts_running() {
+  have tailscale || return 1
+  [ "$(ts_json | python3 -c 'import sys,json;print(json.load(sys.stdin).get("BackendState",""))' 2>/dev/null)" = "Running" ]
+}
+
+ts_run_ssh() {
+  have tailscale || return 1
+  tailscale debug prefs 2>/dev/null | grep -q '"RunSSH": *true'
+}
+
+ts_dnsname() {
+  ts_json | python3 -c 'import sys,json;print(json.load(sys.stdin).get("Self",{}).get("DNSName","").rstrip("."))' 2>/dev/null
+}
+
+ts_expiry_days() {
+  ts_json | python3 -c '
+import sys, json, datetime
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    print("unknown"); raise SystemExit
+e = d.get("Self", {}).get("KeyExpiry")
+if not e or e.startswith("0001"):
+    print("disabled"); raise SystemExit
+dt = datetime.datetime.fromisoformat(e.replace("Z", "+00:00"))
+print((dt - datetime.datetime.now(datetime.timezone.utc)).days)
+' 2>/dev/null
+}
+
+sshd_active() {
+  systemctl is-active --quiet sshd 2>/dev/null || systemctl is-active --quiet ssh 2>/dev/null
+}
+
+wifi_conn() { # prints "conname<TAB>device"
+  nmcli -t -f NAME,TYPE,DEVICE connection show --active 2>/dev/null |
+    awk -F: '$2=="802-11-wireless" {print $1"\t"$3; exit}'
+}
+
+powersave_of() { # $1 = connection name -> integer 0..3
+  nmcli -g 802-11-wireless.powersave connection show "$1" 2>/dev/null | awk '
+    /^2|disable/ {print 2; exit}
+    /^3|enable/  {print 3; exit}
+    /^1|ignore/  {print 1; exit}
+    {print 0; exit}'
+}
+
+wifi_runtime_powersave() { # $1 = device -> on|off|""
+  have iw || { echo ""; return; }
+  iw dev "$1" get power_save 2>/dev/null | awk '{print $NF}'
+}
+
+battery_pct() {
+  local b
+  for b in /sys/class/power_supply/BAT*; do
+    [ -e "$b/capacity" ] && { cat "$b/capacity"; return; }
+  done
+  echo ""
+}
+
+on_ac() {
+  local p
+  for p in /sys/class/power_supply/{AC,ACAD,ADP*}*; do
+    [ -e "$p/online" ] && { [ "$(cat "$p/online")" = "1" ] && return 0; }
+  done
+  return 1
+}
+
+battery_runtime_h() {
+  local b e p
+  for b in /sys/class/power_supply/BAT*; do
+    [ -e "$b/energy_full" ] || continue
+    e=$(cat "$b/energy_full" 2>/dev/null)
+    p=$(cat "$b/power_now" 2>/dev/null)
+    if [ "${p:-0}" -gt 0 ]; then
+      awk -v e="$e" -v p="$p" 'BEGIN{printf "%.1f", e/p}'
+    fi
+    return
+  done
+}
+
+disk_free_pct() { df --output=pcent / 2>/dev/null | tail -1 | tr -dc '0-9'; }
+
+ly_config() { # effective config: ly runs with `-c`, so honour that first
+  local f dir=""
+  if [ -f /etc/systemd/system/ly@.service.d/override.conf ]; then
+    dir=$(awk '{for (i = 1; i < NF; i++) if ($i == "-c") print $(i + 1)}' \
+      /etc/systemd/system/ly@.service.d/override.conf | tail -1)
+  fi
+  for f in "${dir:+$dir/config.ini}" "$HOME/.config/ly/config.ini" /etc/ly/config.ini; do
+    [ -n "$f" ] && [ -f "$f" ] && { printf '%s\n' "$f"; return 0; }
+  done
+  return 1
+}
+
+ly_autologin() {
+  local f
+  f=$(ly_config) || return 0
+  awk -F' *= *' '/^[[:space:]]*auto_login_user/ {print ($2=="null"||$2==""?"":$2)}' "$f" | head -1
+}
+
+ly_empty_password() {
+  local f
+  f=$(ly_config) || return 0
+  awk -F' *= *' '/^[[:space:]]*allow_empty_password/ {print $2}' "$f" | head -1
+}
+
+lid_dropin_present() { [ -f "$LID_DROPIN" ]; }
+
+lid_would_suspend() {
+  # No drop-in: logind default is suspend unless "docked" (external display).
+  lid_dropin_present && return 1
+  [ -f /etc/systemd/logind.conf.d/20-clamshell.conf ] && on_ac && return 1
+  [ "$(docked)" = "true" ] && return 1
+  return 0
+}
+
+docked() { busctl get-property org.freedesktop.login1 /org/freedesktop/login1 \
+  org.freedesktop.login1.Manager Docked 2>/dev/null | awk '{print $2}'; }
+
+muted_sinks() {
+  pactl list sinks 2>/dev/null | awk '/Name:/{n=$2} /Mute:/{if($2=="yes") print n}'
+}
+
+opencode_on_lan() {
+  have ss || return 1
+  ss -tlnp 2>/dev/null |
+    awk '/users:\(\("opencode"/ && $4 ~ /^(0\.0\.0\.0|\*|\[::\]):/ {f=1} END {exit !f}'
+}
+
+state_get() { [ -f "$STATE" ] && awk -F= -v k="$1" '$1==k{print $2; exit}' "$STATE"; }
+state_has() { [ -f "$STATE" ]; }
+
+state_write() {
+  mkdir -p "$STATE_DIR"
+  {
+    printf 'enabled=1\n'
+    printf 'started=%s\n' "$(date -Is)"
+    printf 'lid_created=%s\n' "${LID_CREATED:-0}"
+    printf 'wifi_con=%s\n' "${WIFI_CON:-}"
+    printf 'wifi_powersave_prev=%s\n' "${WIFI_PS_PREV:-}"
+    printf 'ssh_turned_on=%s\n' "${SSH_TURNED_ON:-0}"
+    printf 'sshd_enabled=%s\n' "${SSHD_ENABLED:-0}"
+    printf 'charge_travel=%s\n' "${TRAVEL:-0}"
+  } >"$STATE"
+}
+
+state_clear() { rm -f "$STATE"; }
+
+# --- status ----------------------------------------------------------------
+
+cmd_status() {
+  local blockers=0
+
+  head_ "AFK MODE"
+  if state_has; then
+    ok "on since $(state_get started)"
+    note "revert with: afk off"
+  else
+    note "off"
+  fi
+
+  head_ "REMOTE ACCESS"
+  if ts_run_ssh; then
+    ok "Tailscale SSH enabled"
+    note "ssh $(whoami)@$(ts_dnsname 2>/dev/null || hostname)"
+  elif sshd_active; then
+    ok "sshd is running"
+    note "ssh $(whoami)@$(ts_dnsname 2>/dev/null || hostname)"
+  else
+    bad "no remote shell: sshd inactive and Tailscale SSH off"
+    note "fix with: afk on"
+    blockers=$((blockers + 1))
+  fi
+
+  if have tailscale; then
+    if ts_running; then
+      local days
+      days=$(ts_expiry_days)
+      case "$days" in
+        disabled) ok "tailscale running, key expiry disabled" ;;
+        unknown)  warn "tailscale running, key expiry unknown" ;;
+        *)
+          if [ "$days" -lt 0 ]; then
+            bad "tailscale key expired ${days#-} days ago"
+            blockers=$((blockers + 1))
+          elif [ "$days" -lt 14 ]; then
+            warn "tailscale key expires in $days day(s)"
+          else
+            ok "tailscale running, key expires in $days days"
+          fi
+          ;;
+      esac
+    else
+      bad "tailscale is not running"
+      blockers=$((blockers + 1))
+    fi
+  else
+    warn "tailscale not installed"
+  fi
+
+  head_ "SURVIVABILITY"
+  if systemctl --user is-active --quiet afk-lid-inhibit 2>/dev/null; then
+    ok "lid-close suspend blocked (live session inhibitor)"
+    [ -f "$LID_DROPIN" ] && note "config drop-in also present (active at next boot)"
+  elif lid_dropin_present; then
+    ok "lid switch pinned to ignore"
+    note "drop-in not yet loaded by the running logind: reload or reboot"
+  elif lid_would_suspend; then
+    bad "closing the lid will suspend the machine"
+    note "fix with: afk on"
+    blockers=$((blockers + 1))
+  else
+    warn "lid would suspend, but an external display is attached (docked -> ignored)"
+    note "fragile: unplug the monitor and it sleeps. fix with: afk on"
+  fi
+
+  if [ -n "$(ly_autologin)" ]; then
+    ok "ly autologin set for $(ly_autologin)"
+  else
+    warn "ly has no autologin: after a reboot it stops at the login prompt"
+    note "the desktop won't come back on its own; shell access still works"
+  fi
+
+  if lsblk -o FSTYPE 2>/dev/null | grep -qi 'crypto_LUKS'; then
+    warn "root is encrypted: a reboot needs a passphrase typed at the console"
+  else
+    ok "no disk encryption: a reboot cannot strand you at a prompt"
+  fi
+
+  head_ "POWER"
+  local bat
+  bat=$(battery_pct)
+  if on_ac; then
+    ok "on AC power${bat:+, battery ${bat}%}"
+  else
+    warn "on battery${bat:+, ${bat}%}"
+    if [ -n "$(battery_runtime_h)" ]; then
+      note "estimated runtime: $(battery_runtime_h)h"
+    fi
+  fi
+  local b cl_start cl_end
+  for b in /sys/class/power_supply/BAT*; do
+    [ -e "$b/charge_control_end_threshold" ] || continue
+    cl_start=$(cat "$b/charge_control_start_threshold" 2>/dev/null || true)
+    cl_end=$(cat "$b/charge_control_end_threshold" 2>/dev/null || true)
+    break
+  done
+  [ -n "${cl_end:-}" ] && note "charge limit: ${cl_start:-?}/${cl_end}%"
+  local free
+  free=$(disk_free_pct)
+  if [ -n "$free" ] && [ "$free" -gt 10 ]; then
+    ok "disk ${free}% used"
+  else
+    warn "disk ${free}% used - getting tight"
+  fi
+
+  head_ "AUDIO / NETWORK"
+  if [ -n "$(muted_sinks)" ]; then
+    warn "muted sink(s): $(muted_sinks | tr '\n' ' ')"
+    note "fix with: audio-fix"
+  else
+    ok "no muted sinks"
+  fi
+
+  local wc con dev
+  wc=$(wifi_conn)
+  if [ -n "$wc" ]; then
+    con=${wc%%$'\t'*}
+    dev=${wc##*$'\t'}
+    if [ "$(powersave_of "$con")" = "2" ] && [ "$(wifi_runtime_powersave "$dev")" = "off" ]; then
+      ok "wifi powersave off (\"$con\")"
+    elif [ "$(powersave_of "$con")" = "2" ]; then
+      warn "wifi powersave disabled in profile, but still on for this connection"
+      note "clears on next reconnect, or run: afk on"
+    else
+      warn "wifi powersave may be on for \"$con\""
+    fi
+  fi
+
+  head_ "HARDENING"
+  if opencode_on_lan; then
+    warn "opencode is listening on 0.0.0.0:49374 (whole LAN, not just tailnet)"
+  else
+    ok "no known service exposed on all interfaces"
+  fi
+  if [ "$(ly_empty_password)" = "true" ]; then
+    warn "ly allows empty passwords (allow_empty_password = true)"
+    note "fix: set allow_empty_password = false in $(ly_config)"
+  elif [ "$(ly_empty_password)" = "false" ]; then
+    ok "ly rejects empty passwords"
+  fi
+
+  if [ "$blockers" -eq 0 ]; then
+    printf '\n%sready to leave%s\n' "$G" "$N"
+  else
+    printf '\n%s%d blocker(s) - run: afk on%s\n' "$R" "$blockers" "$N"
+  fi
+  return 0
+}
+
+# --- on --------------------------------------------------------------------
+
+cmd_on() {
+  prime_sudo
+
+  head_ "REMOTE ACCESS"
+  if ts_run_ssh; then
+    ok "Tailscale SSH already enabled"
+  elif have tailscale && ts_running; then
+    if run asroot tailscale set --ssh; then
+      ok "enabled Tailscale SSH"
+      SSH_TURNED_ON=1
+    else
+      bad "could not enable Tailscale SSH (check tailnet ACL allows ssh)"
+    fi
+  elif ! sshd_active; then
+    if run asroot systemctl enable --now sshd; then
+      ok "enabled sshd"
+      SSHD_ENABLED=1
+    else
+      bad "could not start sshd"
+    fi
+  else
+    ok "sshd already running"
+  fi
+
+  head_ "LID SWITCH"
+  if lid_dropin_present; then
+    ok "already pinned to ignore"
+    LID_CREATED=$(state_get lid_created); LID_CREATED=${LID_CREATED:-0}
+    # Make sure a pre-existing drop-in is actually in effect.
+    if run asroot systemctl reload systemd-logind 2>/dev/null; then
+      ok "logind reloaded, lid rule is live"
+    fi
+  else
+    if [ "$DRY" -eq 1 ]; then
+      run asroot install -Dm644 /dev/null "$LID_DROPIN"
+      note "would write HandleLidSwitch=ignore"
+    else
+      if asroot install -d /etc/systemd/logind.conf.d &&
+        printf '[Login]\nHandleLidSwitch=ignore\nHandleLidSwitchExternalPower=ignore\n' |
+          asroot tee "$LID_DROPIN" >/dev/null; then
+        ok "pinned lid switch to ignore (takes effect at next boot)"
+        LID_CREATED=1
+        # logind is Type=notify-reload: reloading re-reads the drop-in without
+        # tearing down sessions (a restart would kill them).
+        if run asroot systemctl reload systemd-logind 2>/dev/null; then
+          ok "logind reloaded, lid rule is live now"
+        else
+          note "logind reload failed; lid rule applies at next boot"
+        fi
+      else
+        bad "could not write $LID_DROPIN"
+      fi
+    fi
+  fi
+
+  # Second layer: an explicit block inhibitor, so a lid close cannot suspend
+  # even if logind never picked up the config. Verifiable in
+  # `systemd-inhibit --list`, unlike the config file.
+  if systemctl --user is-active --quiet afk-lid-inhibit 2>/dev/null; then
+    ok "lid-close suspend already blocked (session inhibitor)"
+  elif [ "$DRY" -eq 1 ]; then
+    note "would block lid handling for this session"
+  elif systemd-run --user --unit=afk-lid-inhibit --collect \
+    /usr/bin/systemd-inhibit --what=handle-lid-switch --mode=block \
+    --who=afk --why="AFK mode active" /usr/bin/sleep infinity >/dev/null 2>&1; then
+    ok "lid-close suspend blocked (session inhibitor)"
+  else
+    warn "could not add lid inhibitor"
+  fi
+
+  head_ "NETWORK"
+  local wc con dev prev rt
+  wc=$(wifi_conn)
+  if [ -n "$wc" ]; then
+    con=${wc%%$'\t'*}
+    dev=${wc##*$'\t'}
+    prev=$(powersave_of "$con")
+    WIFI_CON=$con
+    WIFI_PS_PREV=$prev
+    if [ "$prev" = "2" ]; then
+      ok "powersave already disabled in profile \"$con\""
+    elif run nmcli connection modify "$con" 802-11-wireless.powersave 2; then
+      ok "powersave disabled in profile \"$con\""
+    else
+      warn "could not change powersave for \"$con\""
+    fi
+
+    rt=$(wifi_runtime_powersave "$dev")
+    if [ "$rt" = "off" ]; then
+      ok "powersave off now on $dev"
+    elif [ -n "$dev" ]; then
+      if run asroot iw dev "$dev" set power_save off 2>/dev/null; then
+        ok "powersave off now on $dev"
+      else
+        note "runtime powersave stays on; it clears on next reconnect"
+      fi
+    fi
+  else
+    warn "no active wifi connection"
+  fi
+
+  head_ "AUDIO"
+  if have audio-fix; then
+    if [ "$DRY" -eq 1 ]; then
+      note "would run audio-fix"
+    else
+      audio-fix >/dev/null 2>&1 && ok "audio reconciled (audio-fix)" || warn "audio-fix reported problems"
+    fi
+  fi
+
+  head_ "BATTERY"
+  if have battery-charge-limit; then
+    if [ "$TRAVEL" -eq 1 ]; then
+      if run asroot battery-charge-limit full; then
+        ok "charge limit 95/100 (travel top-up)"
+      else
+        warn "could not set charge limit to full"
+      fi
+      if on_ac; then
+        note "on AC: topping up; unplug when ready"
+      else
+        warn "not on AC - plug in to reach 100%"
+      fi
+    else
+      run asroot battery-charge-limit normal >/dev/null 2>&1 || true
+      note "charge limit at daily 75/80 (use --travel to top up)"
+    fi
+  else
+    warn "battery-charge-limit not found; leaving charge limit unchanged"
+  fi
+
+  if [ "$DRY" -eq 0 ]; then
+    state_write
+  fi
+
+  head_ "READY"
+  local host dns
+  host=$(whoami)
+  dns=$(ts_dnsname 2>/dev/null || hostname)
+  [ -n "$dns" ] || dns=$(hostname)
+  printf '  reach it with:  %sssh %s@%s%s\n' "$B" "$host" "$dns" "$N"
+  printf '  undo with:      %safk off%s\n' "$B" "$N"
+  if [ "$DO_LOCK" -eq 1 ] && [ "$DRY" -eq 0 ]; then
+    if have niri-lock; then niri-lock & else loginctl lock-session; fi
+    note "session locked"
+  fi
+  echo
+  note "test it from another network (phone on mobile data) before you leave"
+}
+
+# --- off -------------------------------------------------------------------
+
+cmd_off() {
+  [ -f "$STATE" ] || warn "afk was not recorded as on; reverting anyway"
+
+  if systemctl --user is-active --quiet afk-lid-inhibit 2>/dev/null; then
+    run systemctl --user stop afk-lid-inhibit && ok "removed lid inhibitor"
+  fi
+
+  local lid_created
+  lid_created=$(state_get lid_created); lid_created=${lid_created:-0}
+  if [ "$lid_created" = "1" ] && lid_dropin_present; then
+    prime_sudo
+    if grep -q 'HandleLidSwitch=ignore' "$LID_DROPIN" 2>/dev/null; then
+      run asroot rm -f "$LID_DROPIN" && ok "removed lid drop-in"
+      # Undo the reload too, so lid behaviour reverts now rather than at reboot.
+      if run asroot systemctl reload systemd-logind 2>/dev/null; then
+        ok "logind reloaded (lid back to default suspend)"
+      fi
+    fi
+  fi
+
+  local con prev
+  con=$(state_get wifi_con)
+  prev=$(state_get wifi_powersave_prev)
+  if [ -n "$con" ] && [ -n "$prev" ]; then
+    run nmcli connection modify "$con" 802-11-wireless.powersave "$prev" &&
+      ok "restored powersave=$prev for \"$con\""
+  fi
+
+  if [ "$(state_get ssh_turned_on)" = "1" ] && [ "$KEEP_SSH" -eq 0 ]; then
+    prime_sudo
+    run asroot tailscale set --ssh=false && ok "disabled Tailscale SSH"
+  fi
+  if [ "$(state_get sshd_enabled)" = "1" ] && [ "$KEEP_SSH" -eq 0 ]; then
+    prime_sudo
+    run asroot systemctl disable --now sshd && ok "disabled sshd"
+  fi
+
+  if [ "$(state_get charge_travel)" = "1" ]; then
+    if have battery-charge-limit; then
+      prime_sudo
+      run asroot battery-charge-limit normal && ok "charge limit restored to 75/80"
+    fi
+  fi
+
+  [ "$DRY" -eq 1 ] || state_clear
+  echo
+  ok "afk mode off"
+  note "logind/lid reverts take effect at next boot"
+}
+
+# --- main ------------------------------------------------------------------
+
+usage() {
+  cat <<EOF
+usage: afk [command] [options]
+
+commands:
+  status            check readiness (default)
+  on [--travel]     enable remote access, pin lid, disable wifi powersave
+  off               undo what "on" changed
+
+options:
+  --lock            (on) lock the session after setup
+  --travel          (on) charge to 100% for a trip; "off" restores 75/80
+  --keep-ssh        (off) leave SSH access enabled
+  --dry-run         show what would happen
+  -h, --help        this text
+EOF
+}
+
+CMD=status
+[ $# -gt 0 ] && case "$1" in
+  on|off|status) CMD=$1; shift ;;
+  -h|--help|help) usage; exit 0 ;;
+  -*) : ;;
+  *) die "unknown command: $1 (try: afk --help)" ;;
+esac
+
+DO_LOCK=0; KEEP_SSH=0; TRAVEL=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --lock)     DO_LOCK=1 ;;
+    --travel)   TRAVEL=1 ;;
+    --keep-ssh) KEEP_SSH=1 ;;
+    --dry-run)  DRY=1 ;;
+    -h|--help)  usage; exit 0 ;;
+    *) die "unknown option: $1" ;;
+  esac
+  shift
+done
+
+case "$CMD" in
+  status)
+    [ "$DRY" -eq 1 ] && { note "dry-run has no effect on status"; }
+    cmd_status
+    ;;
+  on)
+    cmd_on
+    ;;
+  off)
+    cmd_off
+    ;;
+esac

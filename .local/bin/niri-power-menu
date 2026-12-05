@@ -20,6 +20,7 @@ choice=$(
         printf '\uF24E\u2003Balanced\n'
         printf '\uF06C\u2003Power saver\n'
         printf '\uF186\u2003Sleep\n'
+        printf '\uF236\u2003Hibernate\n'
         printf '\uF08B\u2003Logout\n'
         printf '\uF01E\u2003Restart\n'
         printf '\uF011\u2003Shutdown\n'
@@ -31,10 +32,11 @@ case "$choice" in
         if [ -n "$bat" ]; then
             notify "Battery" "$(upower -i "$bat" | grep -E 'state|percentage|time to|energy' | tr -s ' ' | paste -sd ' ' -)"
         fi ;;
-    *"Performance") powerprofilesctl set performance; notify "Power profile" "performance" ;;
-    *"Balanced")    powerprofilesctl set balanced;    notify "Power profile" "balanced" ;;
-    *"Power saver") powerprofilesctl set power-saver; notify "Power profile" "power-saver" ;;
+    *"Performance") "$HOME/.local/bin/niri-power-profile" set performance; notify "Power profile" "performance" ;;
+    *"Balanced")    "$HOME/.local/bin/niri-power-profile" set balanced;    notify "Power profile" "balanced" ;;
+    *"Power saver") "$HOME/.local/bin/niri-power-profile" set power-saver; notify "Power profile" "power-saver" ;;
     *"Sleep")       systemctl suspend ;;
+    *"Hibernate")   "$HOME/.local/bin/niri-confirm-power" hibernate ;;
     *"Logout")      niri msg action quit ;;
     *"Restart")     "$HOME/.local/bin/niri-confirm-power" reboot ;;
     *"Shutdown")    "$HOME/.local/bin/niri-confirm-power" poweroff ;;

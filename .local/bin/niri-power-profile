@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Get/set/cycle the power profile over D-Bus.
+# powerprofilesctl is a Python wrapper and python-gobject is not installed here,
+# so talk to power-profiles-daemon directly.
+set -euo pipefail
+
+bus=org.freedesktop.UPower.PowerProfiles
+path=/org/freedesktop/UPower/PowerProfiles
+iface=org.freedesktop.UPower.PowerProfiles
+
+get() { busctl get-property "$bus" "$path" "$iface" ActiveProfile | awk -F'"' '{print $2}'; }
+set_profile() { busctl set-property "$bus" "$path" "$iface" ActiveProfile s "$1"; }
+
+case "${1:-get}" in
+    get) get ;;
+    set) set_profile "${2:?usage: $0 set <power-saver|balanced|performance>}" ;;
+    cycle)
+        case "$(get)" in
+            performance) next=balanced ;;
+            balanced)    next=power-saver ;;
+            *)           next=performance ;;
+        esac
+        set_profile "$next"
+        printf '%s\n' "$next"
+        ;;
+    *) echo "usage: $0 [get|set <profile>|cycle]" >&2; exit 2 ;;
+esac

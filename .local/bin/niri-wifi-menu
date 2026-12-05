@@ -43,8 +43,17 @@ ssid="${choice%% | *}"
 rest="${choice#* | }"
 sec="${rest%% | *}"
 
-if nmcli -t -f NAME connection show 2>/dev/null | grep -Fxq "$ssid"; then
-    if nmcli connection up "$ssid" >/dev/null 2>&1; then notify "Wi-Fi" "Connected to $ssid"; else notify "Wi-Fi" "Failed: $ssid"; fi
+profile=""
+while IFS= read -r name; do
+    if [ "$(nmcli -g 802-11-wireless.ssid connection show "$name" 2>/dev/null)" = "$ssid" ]; then
+        profile=$name
+        break
+    fi
+done < <(nmcli -t -f NAME,TYPE connection show 2>/dev/null |
+            awk -F: '$2=="802-11-wireless" {print $1}')
+
+if [ -n "$profile" ]; then
+    if nmcli connection up "$profile" >/dev/null 2>&1; then notify "Wi-Fi" "Connected to $ssid"; else notify "Wi-Fi" "Failed: $ssid"; fi
 elif [ "$sec" = "--" ] || [ -z "$sec" ]; then
     if nmcli device wifi connect "$ssid" >/dev/null 2>&1; then notify "Wi-Fi" "Connected to $ssid"; else notify "Wi-Fi" "Failed: $ssid"; fi
 else
