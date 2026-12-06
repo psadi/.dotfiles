@@ -1,20 +1,23 @@
 #!/usr/bin/env bash
-# Clamshell mode on AC.
+# Clamshell mode, state-driven.
 #
-# Triggered by niri switch-events:
-#   lid-close -> if on AC and on a trusted desk connection (home Wi-Fi,
-#                Ethernet, or docked): stay awake, lock, keep the tailnet
-#                responsive. Otherwise suspend, like a normal lid close.
-#   lid-open  -> undo the clamshell changes.
-#   guard     -> transient user service: suspend if AC disappears while the
-#                lid is still closed (so it cannot drain in a bag).
+# reconcile: idempotent. Looks at the current lid / AC / dock / network state
+#            and enters or leaves clamshell accordingly. Safe to run any time.
+# watch:     runs reconcile every 30s (AC plug/unplug, network reconnect,
+#            boot with the lid already closed — things niri has no event for).
+# off:       force clamshell off (restores Wi-Fi powersave).
+# status:    print the decision inputs.
 #
-# On battery, logind's HandleLidSwitch=suspend does the normal thing.
+# Trusted desk = docked, or any external output connected, or Ethernet, or the
+# configured home SSID. On AC + lid closed + trusted: stay awake, lock, keep
+# the tailnet responsive. On AC + untrusted with a live connection: sleep.
+# On battery + lid closed: sleep (unless "afk on" is active).
 set -uo pipefail
 
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/clamshell"
 MARKER="$STATE_DIR/active"
 PS_FILE="$STATE_DIR/powersave"
+SUSPENDED="$STATE_DIR/suspended"
 AFK_STATE="${XDG_STATE_HOME:-$HOME/.local/state}/afk/state"
 TRUSTED_WIFI="${CLAMSHELL_WIFI:-ctos}"
 AC=/sys/class/power_supply/AC/online
@@ -26,20 +29,31 @@ lid_closed() { grep -qs closed /proc/acpi/button/lid/*/state; }
 docked() { busctl get-property org.freedesktop.login1 /org/freedesktop/login1 \
   org.freedesktop.login1.Manager Docked 2>/dev/null | awk '{print $2}'; }
 
-active_conn() { # name<TAB>type<TAB>device
+active_conn() { # name<TAB>type<TAB>device, Wi-Fi/Ethernet only
   nmcli -t -f NAME,TYPE,DEVICE connection show --active 2>/dev/null |
     awk -F: '$2=="802-11-wireless" || $2=="802-3-ethernet" {print $1"\t"$2"\t"$3; exit}'
 }
+has_conn() { [ -n "$(active_conn)" ]; }
 
-# Sets CON / CON_TYPE / CON_DEV and decides whether this is a trusted desk.
+external_present() { # any connected external output, on or off
+  local d name
+  for d in /sys/class/drm/card*-*; do
+    [ -e "$d/status" ] || continue
+    name=${d##*/}; name=${name#card*-}
+    case "$name" in eDP-*|LVDS-*|DSI-*|*Writeback*|*Virtual*) continue ;; esac
+    [ "$(cat "$d/status" 2>/dev/null)" = "connected" ] && return 0
+  done
+  return 1
+}
+
 trusted_conn() {
-  local line ssid
-  line=$(active_conn)
-  [ -n "$line" ] || return 1
-  IFS=$'\t' read -r CON CON_TYPE CON_DEV <<<"$line"
   [ "$(docked)" = "true" ] && return 0
-  [ "$CON_TYPE" = "802-3-ethernet" ] && return 0
-  if [ "$CON_TYPE" = "802-11-wireless" ]; then
+  external_present && return 0
+  local line con type ssid
+  line=$(active_conn); [ -n "$line" ] || return 1
+  IFS=$'\t' read -r con type _ <<<"$line"
+  [ "$type" = "802-3-ethernet" ] && return 0
+  if [ "$type" = "802-11-wireless" ]; then
     ssid=$(nmcli -t -f ACTIVE,SSID dev wifi 2>/dev/null | awk -F: '$1=="yes"{print $2; exit}')
     [ "$ssid" = "$TRUSTED_WIFI" ] && return 0
   fi
@@ -47,57 +61,37 @@ trusted_conn() {
 }
 
 ps_value() { nmcli -g 802-11-wireless.powersave connection show "$1" 2>/dev/null | head -1; }
+wake_display() { have niri-display-fix && niri-display-fix >/dev/null 2>&1 || true; }
 
-start_guard() {
-  systemctl --user stop clamshell-guard 2>/dev/null || true
-  systemd-run --user --unit=clamshell-guard --collect \
-    "$HOME/.local/bin/niri-clamshell" guard >/dev/null 2>&1 || true
-}
-
-do_close() {
-  # On battery: let logind handle it (HandleLidSwitch=suspend).
-  on_ac || exit 0
-
-  if [ -f "$MARKER" ]; then
-    start_guard
-    exit 0
-  fi
-
-  if ! trusted_conn; then
-    # AC, but not on a trusted desk connection: behave like a normal lid close.
-    systemctl suspend
-    exit 0
-  fi
-
+engage() {
+  [ -f "$MARKER" ] && return 0
+  wake_display
   mkdir -p "$STATE_DIR"
   date -Is >"$MARKER"
 
-  # Keep the tailnet responsive: disable Wi-Fi powersave in the profile and
-  # remember the old value so lid-open can put it back.
-  if [ "$CON_TYPE" = "802-11-wireless" ]; then
-    local prev
-    prev=$(ps_value "$CON")
-    printf '%s\t%s\n' "$CON" "$prev" >"$PS_FILE"
-    nmcli connection modify "$CON" 802-11-wireless.powersave 2 >/dev/null 2>&1 || true
-    # Runtime change needs root; best-effort (profile change applies on reconnect).
-    sudo -n iw dev "$CON_DEV" set power_save off >/dev/null 2>&1 || true
+  local line con type dev prev
+  line=$(active_conn)
+  if [ -n "$line" ]; then
+    IFS=$'\t' read -r con type dev <<<"$line"
+    if [ "$type" = "802-11-wireless" ]; then
+      prev=$(ps_value "$con")
+      if [ -n "$prev" ]; then
+        printf '%s\t%s\n' "$con" "$prev" >"$PS_FILE"
+        nmcli connection modify "$con" 802-11-wireless.powersave 2 >/dev/null 2>&1 || true
+        sudo -n iw dev "$dev" set power_save off >/dev/null 2>&1 || true
+      fi
+    fi
   fi
 
-  notify "Clamshell on" "AC + ${CON} — awake, locked, Tailscale reachable"
+  notify "Clamshell on" "AC${con:+ + $con} — awake, locked, Tailscale reachable"
 
-  # Lock the console; SSH keeps working.
   if [ "${CLAMSHELL_NO_LOCK:-0}" != "1" ] && have niri-lock; then
     setsid -f "$HOME/.local/bin/niri-lock" >/dev/null 2>&1 || true
   fi
-
-  start_guard
 }
 
-do_open() {
-  [ -f "$MARKER" ] || exit 0
-
-  systemctl --user stop clamshell-guard 2>/dev/null || true
-
+disengage() {
+  [ -f "$MARKER" ] || return 0
   if [ -f "$PS_FILE" ]; then
     local con prev
     IFS=$'\t' read -r con prev <"$PS_FILE"
@@ -106,27 +100,73 @@ do_open() {
     fi
     rm -f "$PS_FILE"
   fi
-
   rm -f "$MARKER"
-  notify "Clamshell off" "lid opened"
+  [ "${1:-}" = "quiet" ] || notify "Clamshell off" "lid opened or no longer docked"
 }
 
-do_guard() {
-  # Runs as a transient user service; exits after one suspend.
-  while :; do
-    sleep 60
-    [ -f "$MARKER" ] || exit 0
-    on_ac && continue
-    lid_closed || exit 0
-    [ -f "$AFK_STATE" ] && exit 0   # manual "afk on" wins
+sleep_now() {
+  [ -f "$SUSPENDED" ] && return 0
+  [ -f "$AFK_STATE" ] && return 0        # manual "afk on" wins
+  mkdir -p "$STATE_DIR"
+  : >"$SUSPENDED"
+  disengage
+  # Hibernate is the reliable "off" here; s2idle wakes on this firmware.
+  if ! systemctl hibernate; then
     systemctl suspend
-    exit 0
+  fi
+}
+
+reconcile() {
+  mkdir -p "$STATE_DIR"
+  (
+    flock -w 5 8 || exit 0
+    if ! lid_closed; then
+      rm -f "$SUSPENDED"
+      disengage
+      return 0
+    fi
+    if on_ac; then
+      if trusted_conn; then
+        rm -f "$SUSPENDED"
+        engage
+      elif has_conn; then
+        sleep_now
+      fi
+      # no live connection yet (e.g. just resumed): wait, don't race
+    else
+      sleep_now
+    fi
+  ) 8>"$STATE_DIR/reconcile.lock"
+}
+
+watch() {
+  mkdir -p "$STATE_DIR"
+  exec 9>"$STATE_DIR/watch.lock"
+  flock -n 9 || exit 0
+  # Don't inherit a marker or "already slept" flag from a previous login.
+  disengage quiet
+  rm -f "$SUSPENDED"
+  while :; do
+    reconcile
+    sleep 30
   done
 }
 
+status() {
+  printf 'lid:        %s\n' "$(lid_closed && echo closed || echo open)"
+  printf 'ac:         %s\n' "$(on_ac && echo yes || echo no)"
+  printf 'docked:     %s\n' "$(docked)"
+  printf 'external:   %s\n' "$(external_present && echo connected || echo none)"
+  printf 'trusted:    %s\n' "$(trusted_conn && echo yes || echo no)"
+  printf 'connection: %s\n' "$(active_conn | cut -f1)"
+  printf 'clamshell:  %s\n' "$([ -f "$MARKER" ] && echo active || echo off)"
+  printf 'suspended:  %s\n' "$([ -f "$SUSPENDED" ] && echo yes || echo no)"
+}
+
 case "${1:-}" in
-  close) do_close ;;
-  open)  do_open ;;
-  guard) do_guard ;;
-  *) echo "usage: $0 close|open|guard" >&2; exit 2 ;;
+  reconcile|close|open) reconcile ;;
+  watch)   watch ;;
+  off)     rm -f "$SUSPENDED"; disengage ;;
+  status)  status ;;
+  *) echo "usage: $0 reconcile|watch|off|status" >&2; exit 2 ;;
 esac

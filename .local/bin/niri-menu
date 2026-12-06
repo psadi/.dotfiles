@@ -28,6 +28,7 @@ choice=$(
         "System ▸ Caffeine toggle (now $(caffeine_state))${ICON}caffeine" \
         "System ▸ Night light toggle (now $(night_state))${ICON}night-light" \
         "System ▸ About this system${ICON}computer" \
+        "System ▸ Wake external display${ICON}video-display" \
         "System ▸ Notifications DND toggle${ICON}notifications" \
         "Audio ▸ Volume / mute${ICON}audio-volume-high" \
         "Audio ▸ Output device…${ICON}audio-speakers" \
@@ -67,6 +68,7 @@ case "$item" in
     "Caffeine"*)            "$HOME/.local/bin/niri-caffeine" ;;
     "Night light"*)         if pgrep -x wlsunset >/dev/null; then pkill -x wlsunset; notify "Night light off"; else setsid wlsunset -t 4000 -T 6500 >/dev/null 2>&1 </dev/null & disown; notify "Night light on"; fi ;;
     "About this system"*)   "$HOME/.local/bin/niri-about" ;;
+    "Wake external display") "$HOME/.local/bin/niri-display-fix" ;;
     "Notifications"*)       makoctl mode -t do-not-disturb >/dev/null 2>&1 && notify "Notifications" "DND toggled" ;;
     "Volume / mute"*)       "$HOME/.local/bin/niri-volume-menu" ;;
     "Output device"*)       "$HOME/.local/bin/niri-volume-menu" ;;

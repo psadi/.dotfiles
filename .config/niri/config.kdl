@@ -59,7 +59,7 @@ spawn-at-startup "mako"
 spawn-at-startup "foot" "--server"
 
 // Idle: lock @10m, monitors off @11m, lock before suspend (niri drives the monitor power)
-spawn-at-startup "swayidle" "-w" "timeout" "600" "$HOME/.local/bin/niri-lock" "timeout" "660" "niri msg action power-off-monitors" "resume" "niri msg action power-on-monitors" "before-sleep" "$HOME/.local/bin/niri-lock"
+spawn-at-startup "swayidle" "-w" "timeout" "600" "$HOME/.local/bin/niri-lock" "timeout" "660" "niri msg action power-off-monitors" "resume" "niri msg action power-on-monitors; $HOME/.local/bin/niri-display-fix" "before-sleep" "$HOME/.local/bin/niri-lock"
 
 // Status bar (Waybar creates one bar per output automatically)
 spawn-at-startup "waybar"
@@ -68,12 +68,13 @@ spawn-at-startup "waybar"
 spawn-sh-at-startup "exec $HOME/.local/bin/niri-wallpaper"
 
 // ── Lid / clamshell ──────────────────────────────────────────────────────────
-// Lid close on AC + a trusted desk connection: stay awake, lock, keep the
-// tailnet reachable. Anything else falls back to a normal suspend.
+// Reconcile lid + AC + dock + network state. niri has no event for AC/network
+// changes, so a watcher re-runs this every 30s.
 switch-events {
-    lid-close { spawn "sh" "-c" "$HOME/.local/bin/niri-clamshell close"; }
-    lid-open  { spawn "sh" "-c" "$HOME/.local/bin/niri-clamshell open"; }
+    lid-close { spawn "sh" "-c" "$HOME/.local/bin/niri-clamshell reconcile"; }
+    lid-open  { spawn "sh" "-c" "$HOME/.local/bin/niri-clamshell reconcile"; }
 }
+spawn-sh-at-startup "$HOME/.local/bin/niri-clamshell watch"
 
 // ── Keybindings ──────────────────────────────────────────────────────────────
 binds {

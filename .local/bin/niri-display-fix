@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Turn on connected-but-off external outputs (DP/HDMI) via niri.
+# A monitor that is physically powered off (or has no HPD) cannot be woken by
+# software; this only handles "connected but disabled / DPMS off".
+set -uo pipefail
+
+fixed=0
+for d in /sys/class/drm/card*-*; do
+  [ -e "$d/status" ] || continue
+  name=${d##*/}
+  name=${name#card*-}                 # card1-DP-1 -> DP-1
+  case "$name" in
+    eDP-*|LVDS-*|DSI-*|*Writeback*|*Virtual*) continue ;;
+  esac
+  [ "$(cat "$d/status" 2>/dev/null)" = "connected" ] || continue
+
+  if [ "$(cat "$d/enabled" 2>/dev/null)" != "enabled" ] ||
+     [ "$(cat "$d/dpms" 2>/dev/null)" != "On" ]; then
+    if niri msg output "$name" on >/dev/null 2>&1; then
+      fixed=$((fixed + 1))
+    fi
+  fi
+done
+
+[ "$fixed" -gt 0 ] && echo "woke $fixed external output(s)"
+exit 0
