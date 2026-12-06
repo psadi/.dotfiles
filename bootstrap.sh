@@ -121,20 +121,16 @@ configure_docker() {
   sudo usermod -aG docker "${USER}"
 
   # Containers are managed with docker compose and kept alive by their restart
-  # policy, so there is no systemd user unit for them. Start the headroom proxy
-  # once if the daemon is already reachable (it isn't right after the first
-  # usermod, before the group change is picked up by a new login).
-  if docker info &>/dev/null && [ -f "${HOME}/.dotfiles/headroom/docker-compose.yml" ]; then
-    (cd "${HOME}/.dotfiles/headroom" && docker compose up -d)
-  fi
+  # policy, so there is no systemd user unit for them.
 }
 
 configure_firecrawl() {
   echo "Configuring self-hosted Firecrawl"
 
-  # opencode's firecrawl MCP server talks to the API this stack publishes on
-  # 127.0.0.1:3002 (see ~/.config/opencode/opencode.jsonc). The stack lives in
-  # the dotfiles repo: stacks/firecrawl/ (vendored upstream compose + prebuilt
+  # On-demand stack: nothing starts it automatically. The opencode MCP entry was
+  # removed, so run `firecrawl-stack up` only when a task needs crawl/map/extract
+  # against the self-hosted API on 127.0.0.1:3002. The stack lives in the
+  # dotfiles repo: stacks/firecrawl/ (vendored upstream compose + prebuilt
   # override, both tracked). Upgrades are deliberate: bump the vendored
   # compose/image tags, then `firecrawl-stack up`.
   cat > "${HOME}/.local/bin/firecrawl-stack" <<'EOF'
@@ -175,52 +171,6 @@ case "${1:-}" in
 esac
 EOF
   chmod +x "${HOME}/.local/bin/firecrawl-stack"
-
-  if docker info &>/dev/null; then
-    "${HOME}/.local/bin/firecrawl-stack" up
-  fi
-}
-
-configure_headroom_stack() {
-  echo "Configuring Headroom stack"
-
-  # Proxy on 127.0.0.1:8787, long-running MCP endpoint on
-  # http://127.0.0.1:8788/mcp (clients point there instead of spawning a
-  # container per session). Compose lives in the dotfiles repo:
-  # stacks/headroom/compose.yaml (tracked, no secrets).
-  cat > "${HOME}/.local/bin/headroom-stack" <<'EOF'
-#!/usr/bin/env bash
-# headroom-stack - manage the Headroom proxy/MCP pair (dotfiles repo).
-#
-#   headroom-stack up | ps | logs | restart | stop | down
-#
-# Compose: ~/.dotfiles/stacks/headroom/compose.yaml
-# Proxy:  127.0.0.1:8787   MCP endpoint: http://127.0.0.1:8788/mcp
-set -euo pipefail
-
-COMPOSE_FILE="${HEADROOM_COMPOSE:-$HOME/.dotfiles/stacks/headroom/compose.yaml}"
-[ -f "$COMPOSE_FILE" ] || { echo "headroom-stack: missing $COMPOSE_FILE" >&2; exit 1; }
-PROJECT_DIR="$(dirname "$COMPOSE_FILE")"
-
-compose() {
-  docker compose --project-directory "$PROJECT_DIR" -f "$COMPOSE_FILE" "$@"
-}
-
-case "${1:-up}" in
-  up)      compose up -d ;;
-  ps)      compose ps ;;
-  logs)    compose logs -f --tail 100 ;;
-  restart) compose restart ;;
-  stop)    compose stop ;;
-  down)    compose down ;;
-  *) echo "usage: headroom-stack [up|ps|logs|restart|stop|down]" >&2; exit 2 ;;
-esac
-EOF
-  chmod +x "${HOME}/.local/bin/headroom-stack"
-
-  if docker info &>/dev/null; then
-    "${HOME}/.local/bin/headroom-stack" up
-  fi
 }
 
 configure_login() {
@@ -696,7 +646,6 @@ configure_afk_server
 configure_hermes_backup
 configure_docker
 configure_firecrawl
-configure_headroom_stack
 configure_systemd_services
 configure_power_key
 configure_io_scheduler
