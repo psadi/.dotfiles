@@ -1,3 +1,4 @@
+name: headroom  # deterministic project name (volume headroom_headroom_workspace keeps this prefix)
 services:
   headroom:
     image: ghcr.io/headroomlabs-ai/headroom:latest

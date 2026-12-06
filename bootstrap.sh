@@ -133,19 +133,93 @@ configure_firecrawl() {
   echo "Configuring self-hosted Firecrawl"
 
   # opencode's firecrawl MCP server talks to the API this stack publishes on
-  # 127.0.0.1:3002 (see ~/.config/opencode/opencode.jsonc).
-  local repo="${HOME}/agentspace/firecrawl"
-  if [ ! -f "${repo}/docker-compose.yaml" ]; then
-    mkdir -p "$(dirname "${repo}")"
-    git clone --depth 1 https://github.com/firecrawl/firecrawl "${repo}"
-  fi
+  # 127.0.0.1:3002 (see ~/.config/opencode/opencode.jsonc). The stack lives in
+  # the dotfiles repo: stacks/firecrawl/ (vendored upstream compose + prebuilt
+  # override, both tracked). Upgrades are deliberate: bump the vendored
+  # compose/image tags, then `firecrawl-stack up`.
+  cat > "${HOME}/.local/bin/firecrawl-stack" <<'EOF'
+#!/usr/bin/env bash
+# firecrawl-stack - manage the self-hosted Firecrawl stack (dotfiles repo).
+#
+#   firecrawl-stack up      # start (prebuilt images, no local build)
+#   firecrawl-stack ps      # status
+#   firecrawl-stack logs -f api
+#   firecrawl-stack down    # stop and remove containers
+#
+# Compose:  ~/.dotfiles/stacks/firecrawl/compose.yaml (vendored upstream)
+# Override: ~/.dotfiles/stacks/firecrawl/prebuilt.override.yaml (prebuilt
+#           images, loopback-only API on 127.0.0.1:3002, restart policies).
+# The self-hosted API has no authentication: never expose 3002 off-loopback.
+set -euo pipefail
 
-  # Run upstream's compose file with the prebuilt-image/loopback override. The
-  # restart policy in the override keeps the stack up across reboots.
+STACK_DIR="${FIRECRAWL_STACK:-$HOME/.dotfiles/stacks/firecrawl}"
+COMPOSE_FILE="$STACK_DIR/compose.yaml"
+OVERRIDE="$STACK_DIR/prebuilt.override.yaml"
+[ -f "$COMPOSE_FILE" ] || { echo "firecrawl-stack: missing $COMPOSE_FILE" >&2; exit 1; }
+
+compose() {
+  docker compose --project-directory "$STACK_DIR" -f "$COMPOSE_FILE" -f "$OVERRIDE" "$@"
+}
+
+case "${1:-}" in
+  up)
+    shift
+    compose up -d --no-build "$@"
+    ;;
+  ""|-h|--help|help)
+    sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+    ;;
+  *)
+    compose "$@"
+    ;;
+esac
+EOF
+  chmod +x "${HOME}/.local/bin/firecrawl-stack"
+
   if docker info &>/dev/null; then
-    (cd "${repo}" && docker compose \
-      -f docker-compose.yaml \
-      -f "${HOME}/.config/firecrawl/prebuilt.override.yaml" up -d)
+    "${HOME}/.local/bin/firecrawl-stack" up
+  fi
+}
+
+configure_headroom_stack() {
+  echo "Configuring Headroom stack"
+
+  # Proxy on 127.0.0.1:8787, long-running MCP endpoint on
+  # http://127.0.0.1:8788/mcp (clients point there instead of spawning a
+  # container per session). Compose lives in the dotfiles repo:
+  # stacks/headroom/compose.yaml (tracked, no secrets).
+  cat > "${HOME}/.local/bin/headroom-stack" <<'EOF'
+#!/usr/bin/env bash
+# headroom-stack - manage the Headroom proxy/MCP pair (dotfiles repo).
+#
+#   headroom-stack up | ps | logs | restart | stop | down
+#
+# Compose: ~/.dotfiles/stacks/headroom/compose.yaml
+# Proxy:  127.0.0.1:8787   MCP endpoint: http://127.0.0.1:8788/mcp
+set -euo pipefail
+
+COMPOSE_FILE="${HEADROOM_COMPOSE:-$HOME/.dotfiles/stacks/headroom/compose.yaml}"
+[ -f "$COMPOSE_FILE" ] || { echo "headroom-stack: missing $COMPOSE_FILE" >&2; exit 1; }
+PROJECT_DIR="$(dirname "$COMPOSE_FILE")"
+
+compose() {
+  docker compose --project-directory "$PROJECT_DIR" -f "$COMPOSE_FILE" "$@"
+}
+
+case "${1:-up}" in
+  up)      compose up -d ;;
+  ps)      compose ps ;;
+  logs)    compose logs -f --tail 100 ;;
+  restart) compose restart ;;
+  stop)    compose stop ;;
+  down)    compose down ;;
+  *) echo "usage: headroom-stack [up|ps|logs|restart|stop|down]" >&2; exit 2 ;;
+esac
+EOF
+  chmod +x "${HOME}/.local/bin/headroom-stack"
+
+  if docker info &>/dev/null; then
+    "${HOME}/.local/bin/headroom-stack" up
   fi
 }
 
@@ -467,26 +541,6 @@ EOF
     sudo chmod 600 /etc/battery-notify.env
   fi
 
-  # 5. hermes-run: pinned-image launcher (60s graceful stop = SQLite flush time).
-  cat > "${HOME}/.local/bin/hermes-run" <<'EOF'
-#!/bin/sh
-# Start/replace the Hermes gateway container.
-# Pin the tag per https://github.com/NousResearch/hermes-agent/releases
-[ "$(id -u)" -ne 0 ] || { echo "run as your user, not root" >&2; exit 1; }
-IMAGE="${HERMES_IMAGE:-nousresearch/hermes-agent:0.23.6}"
-docker stop -t 60 hermes 2>/dev/null || true
-docker rm -f hermes 2>/dev/null || true
-docker run -d --name hermes --restart unless-stopped \
-  --stop-timeout 60 \
-  -v "${HOME}/.hermes:/opt/data" \
-  -p 127.0.0.1:8642:8642 \
-  "$IMAGE" gateway run
-# One-time setup before first start:
-#   mkdir -p ~/.hermes
-#   docker run -it --rm -v ~/.hermes:/opt/data "$IMAGE" setup
-EOF
-  chmod +x "${HOME}/.local/bin/hermes-run"
-
   echo "  → logind lid change needs: sudo systemctl restart systemd-logind (or reboot)"
 }
 
@@ -521,6 +575,109 @@ configure_fstab() {
   [ -d /mnt/vol-1/Phone ] && ln -sfn /mnt/vol-1/Phone "$HOME/Phone" || true
 }
 
+# Nightly Hermes backup: stop (graceful, SQLite flush) → tar → start.
+# Root units because the bind mount is root-owned under rootful Docker.
+configure_hermes_backup() {
+  echo "Configuring nightly Hermes backup (03:00, keep 14)"
+
+  sudo mkdir -p /var/backups/hermes
+
+  sudo tee /usr/local/bin/hermes-backup >/dev/null <<EOF
+#!/bin/bash
+# Installed by bootstrap.sh — nightly stop→tar→start of the Hermes volume.
+set -uo pipefail
+HDIR="${HOME}"
+[ -d "\$HDIR/.hermes" ] || exit 0
+RUNNING=\$(docker inspect -f '{{.State.Running}}' hermes 2>/dev/null || echo false)
+[ "\$RUNNING" = true ] && docker stop -t 60 hermes >/dev/null
+tar -czf "/var/backups/hermes/hermes-\$(date +%F).tar.gz" -C "\$HDIR" .hermes
+RC=\$?
+[ "\$RUNNING" = true ] && docker start hermes >/dev/null
+cd /var/backups/hermes && ls -1t hermes-*.tar.gz | tail -n +15 | xargs -r rm -f
+exit \$RC
+EOF
+  sudo chmod +x /usr/local/bin/hermes-backup
+
+  sudo tee /etc/systemd/system/hermes-backup.service >/dev/null <<'EOF'
+[Unit]
+Description=Nightly Hermes volume backup (stop, tar, start)
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/hermes-backup
+EOF
+
+  sudo tee /etc/systemd/system/hermes-backup.timer >/dev/null <<'EOF'
+[Unit]
+Description=Nightly Hermes backup at 03:00
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+
+  sudo systemctl daemon-reload
+  sudo systemctl enable --now hermes-backup.timer
+}
+
+# Hermes deploy: compose stack in the repo + launcher script.
+# Compose file is tracked (stacks/hermes/compose.yaml); secrets live in the
+# gitignored stacks/hermes/hermes.env; data in ~/.hermes (nightly backup timer).
+configure_hermes_stack() {
+  echo "Configuring Hermes compose stack"
+
+  mkdir -p "${HOME}/.dotfiles/stacks/hermes"
+  if [ ! -f "${HOME}/.dotfiles/stacks/hermes/hermes.env" ]; then
+    cat > "${HOME}/.dotfiles/stacks/hermes/hermes.env" <<'EOF'
+# Hermes container environment — GITIGNORED. Fill in, never commit.
+# Leave keys commented until you have a real value: an uncommented but empty
+# value would shadow the volume's /opt/data/.env (container env wins).
+
+# OpenCode Go — create at opencode.ai/console → Account → Personal API keys
+#OPENCODE_GO_API_KEY=oc_sk_...
+
+# Optional knobs:
+#HERMES_DASHBOARD=1
+EOF
+  fi
+
+  cat > "${HOME}/.local/bin/hermes-stack" <<'EOF'
+#!/usr/bin/env bash
+# hermes-stack - manage the Hermes Agent gateway (dotfiles compose stack).
+#
+#   hermes-stack up | ps | logs | restart | stop | down
+#
+# Compose: ~/.dotfiles/stacks/hermes/compose.yaml (tracked)
+# Secrets: ~/.dotfiles/stacks/hermes/hermes.env (gitignored)
+# Data:    ~/.hermes (mounted at /opt/data; root-owned by the container)
+set -euo pipefail
+
+COMPOSE_FILE="${HERMES_COMPOSE:-$HOME/.dotfiles/stacks/hermes/compose.yaml}"
+[ -f "$COMPOSE_FILE" ] || { echo "hermes-stack: missing $COMPOSE_FILE" >&2; exit 1; }
+PROJECT_DIR="$(dirname "$COMPOSE_FILE")"
+
+compose() {
+  docker compose --project-directory "$PROJECT_DIR" -f "$COMPOSE_FILE" "$@"
+}
+
+case "${1:-up}" in
+  up)      compose up -d ;;
+  ps)      compose ps ;;
+  logs)    compose logs -f --tail 100 ;;
+  restart) compose restart ;;
+  stop)    compose stop ;;
+  down)    compose down ;;
+  *) echo "usage: hermes-stack [up|ps|logs|restart|stop|down]" >&2; exit 2 ;;
+esac
+EOF
+  chmod +x "${HOME}/.local/bin/hermes-stack"
+}
+
 # Main execution flow
 clone_dotfiles
 install_os_deps
@@ -536,8 +693,10 @@ stow_link
 configure_login
 configure_power_tweaks
 configure_afk_server
+configure_hermes_backup
 configure_docker
 configure_firecrawl
+configure_headroom_stack
 configure_systemd_services
 configure_power_key
 configure_io_scheduler

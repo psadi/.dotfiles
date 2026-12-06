@@ -1,0 +1,28 @@
+# Self-hosted Firecrawl on prebuilt images, started by bootstrap.sh:
+#   docker compose -f ~/agentspace/firecrawl/docker-compose.yaml \
+#     -f ~/.config/firecrawl/prebuilt.override.yaml up -d
+#
+# The self-hosted API has no authentication, so it is published on loopback
+# only. Every service restarts with the Docker daemon so the MCP server at
+# FIRECRAWL_API_URL=http://127.0.0.1:3002 keeps working after a reboot.
+services:
+  api:
+    build: !reset null
+    image: ghcr.io/firecrawl/firecrawl:latest
+    ports: !override
+      - "127.0.0.1:3002:3002"
+    restart: unless-stopped
+  playwright-service:
+    build: !reset null
+    image: ghcr.io/firecrawl/playwright-service:latest
+    restart: unless-stopped
+  nuq-postgres:
+    build: !reset null
+    image: ghcr.io/firecrawl/nuq-postgres:latest
+    restart: unless-stopped
+  redis:
+    restart: unless-stopped
+  rabbitmq:
+    restart: unless-stopped
+  foundationdb:
+    restart: unless-stopped

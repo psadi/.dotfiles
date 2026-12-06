@@ -1,0 +1,30 @@
+# Hermes Agent gateway — self-hosted on the ThinkPad (AFK server mode).
+# Managed by ~/.local/bin/hermes-stack (installed by bootstrap.sh).
+#   compose file : tracked here
+#   secrets      : ./hermes.env (gitignored — fill in, never commit)
+#   data         : ~/.hermes volume (root-owned by the container; the nightly
+#                  hermes-backup timer archives it)
+#   exposure     : 127.0.0.1:8642 on the host only; `tailscale serve` fronts the
+#                  tailnet. api_server binds 0.0.0.0 INSIDE the container netns
+#                  (see /opt/data/config.yaml) — unreachable from LAN/public.
+name: hermes
+
+services:
+  hermes:
+    image: nousresearch/hermes-agent@sha256:1baa7699ef3578af3292b740558f413459adb486b546192367da782877e7d547  # stable cut 2026-12-02 (v0.23.6)
+    container_name: hermes
+    command: gateway run          # explicit: image has no default CMD (docs form)
+    restart: unless-stopped
+    stop_grace_period: 60s        # graceful stop = SQLite flush time
+    ports:
+      - "127.0.0.1:8642:8642"
+    volumes:
+      - ${HOME}/.hermes:/opt/data
+    env_file:
+      - ./hermes.env
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-m", "5", "http://127.0.0.1:8642/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
