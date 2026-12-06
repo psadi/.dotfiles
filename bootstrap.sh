@@ -124,55 +124,6 @@ configure_docker() {
   # policy, so there is no systemd user unit for them.
 }
 
-configure_firecrawl() {
-  echo "Configuring self-hosted Firecrawl"
-
-  # On-demand stack: nothing starts it automatically. The opencode MCP entry was
-  # removed, so run `firecrawl-stack up` only when a task needs crawl/map/extract
-  # against the self-hosted API on 127.0.0.1:3002. The stack lives in the
-  # dotfiles repo: stacks/firecrawl/ (vendored upstream compose + prebuilt
-  # override, both tracked). Upgrades are deliberate: bump the vendored
-  # compose/image tags, then `firecrawl-stack up`.
-  cat > "${HOME}/.local/bin/firecrawl-stack" <<'EOF'
-#!/usr/bin/env bash
-# firecrawl-stack - manage the self-hosted Firecrawl stack (dotfiles repo).
-#
-#   firecrawl-stack up      # start (prebuilt images, no local build)
-#   firecrawl-stack ps      # status
-#   firecrawl-stack logs -f api
-#   firecrawl-stack down    # stop and remove containers
-#
-# Compose:  ~/.dotfiles/stacks/firecrawl/compose.yaml (vendored upstream)
-# Override: ~/.dotfiles/stacks/firecrawl/prebuilt.override.yaml (prebuilt
-#           images, loopback-only API on 127.0.0.1:3002, restart policies).
-# The self-hosted API has no authentication: never expose 3002 off-loopback.
-set -euo pipefail
-
-STACK_DIR="${FIRECRAWL_STACK:-$HOME/.dotfiles/stacks/firecrawl}"
-COMPOSE_FILE="$STACK_DIR/compose.yaml"
-OVERRIDE="$STACK_DIR/prebuilt.override.yaml"
-[ -f "$COMPOSE_FILE" ] || { echo "firecrawl-stack: missing $COMPOSE_FILE" >&2; exit 1; }
-
-compose() {
-  docker compose --project-directory "$STACK_DIR" -f "$COMPOSE_FILE" -f "$OVERRIDE" "$@"
-}
-
-case "${1:-}" in
-  up)
-    shift
-    compose up -d --no-build "$@"
-    ;;
-  ""|-h|--help|help)
-    sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
-    ;;
-  *)
-    compose "$@"
-    ;;
-esac
-EOF
-  chmod +x "${HOME}/.local/bin/firecrawl-stack"
-}
-
 configure_login() {
   # TUI display manager (ly), using the version-controlled config in ~/.config/ly.
   # tty1 conflicts with getty automatically.
@@ -645,7 +596,6 @@ configure_power_tweaks
 configure_afk_server
 configure_hermes_backup
 configure_docker
-configure_firecrawl
 configure_systemd_services
 configure_power_key
 configure_io_scheduler
