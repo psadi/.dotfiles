@@ -26,6 +26,10 @@ have()   { command -v "$1" >/dev/null 2>&1; }
 notify() { have notify-send && notify-send -a niri "$1" "${2:-}" 2>/dev/null || true; }
 on_ac()  { [ "$(cat "$AC" 2>/dev/null)" = "1" ]; }
 lid_closed() { grep -qs closed /proc/acpi/button/lid/*/state; }
+lid_ignored() {
+  systemd-analyze cat-config systemd/logind.conf 2>/dev/null |
+    grep -qE '^HandleLidSwitch=ignore$'
+}
 docked() { busctl get-property org.freedesktop.login1 /org/freedesktop/login1 \
   org.freedesktop.login1.Manager Docked 2>/dev/null | awk '{print $2}'; }
 
@@ -129,12 +133,14 @@ reconcile() {
       if trusted_conn; then
         rm -f "$SUSPENDED"
         engage
-      elif has_conn; then
+      elif has_conn && ! lid_ignored; then
         sleep_now
       fi
       # no live connection yet (e.g. just resumed): wait, don't race
     else
-      sleep_now
+      # AFK server mode (HandleLidSwitch=ignore) stays awake on battery;
+      # UPower's 3% rule is the emergency exit.
+      lid_ignored || sleep_now
     fi
   ) 8>"$STATE_DIR/reconcile.lock"
 }
@@ -154,6 +160,7 @@ watch() {
 
 status() {
   printf 'lid:        %s\n' "$(lid_closed && echo closed || echo open)"
+  printf 'lid_ignored:%s\n' "$(lid_ignored && echo yes || echo no)"
   printf 'ac:         %s\n' "$(on_ac && echo yes || echo no)"
   printf 'docked:     %s\n' "$(docked)"
   printf 'external:   %s\n' "$(external_present && echo connected || echo none)"

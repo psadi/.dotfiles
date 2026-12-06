@@ -129,6 +129,26 @@ configure_docker() {
   fi
 }
 
+configure_firecrawl() {
+  echo "Configuring self-hosted Firecrawl"
+
+  # opencode's firecrawl MCP server talks to the API this stack publishes on
+  # 127.0.0.1:3002 (see ~/.config/opencode/opencode.jsonc).
+  local repo="${HOME}/agentspace/firecrawl"
+  if [ ! -f "${repo}/docker-compose.yaml" ]; then
+    mkdir -p "$(dirname "${repo}")"
+    git clone --depth 1 https://github.com/firecrawl/firecrawl "${repo}"
+  fi
+
+  # Run upstream's compose file with the prebuilt-image/loopback override. The
+  # restart policy in the override keeps the stack up across reboots.
+  if docker info &>/dev/null; then
+    (cd "${repo}" && docker compose \
+      -f docker-compose.yaml \
+      -f "${HOME}/.config/firecrawl/prebuilt.override.yaml" up -d)
+  fi
+}
+
 configure_login() {
   # TUI display manager (ly), using the version-controlled config in ~/.config/ly.
   # tty1 conflicts with getty automatically.
@@ -304,10 +324,12 @@ general_system_tweaks() {
 configure_power_tweaks() {
   echo "Configuring battery/power tweaks"
 
-  # CPU boost off on battery, on with AC (~/.local/bin/cpu-boost).
-  sudo tee /etc/udev/rules.d/60-cpu-boost.rules >/dev/null <<EOF
-# Toggle CPU boost on AC/battery changes.
-SUBSYSTEM=="power_supply", ACTION=="add|change", RUN+="${HOME}/.local/bin/cpu-boost"
+  # CPU boost off on battery, on with AC. Install to /usr/local/bin so udev
+  # does not depend on $HOME being available during early boot.
+  sudo install -Dm755 "${HOME}/.local/bin/cpu-boost" /usr/local/bin/cpu-boost
+  sudo tee /etc/udev/rules.d/60-cpu-boost.rules >/dev/null <<'EOF'
+# Toggle CPU boost on AC changes.
+SUBSYSTEM=="power_supply", KERNEL=="AC", ACTION=="add|change", RUN+="/usr/local/bin/cpu-boost"
 EOF
   sudo udevadm control --reload-rules
   sudo udevadm trigger --subsystem-match=power_supply
@@ -333,12 +355,137 @@ EOF
 
   # Battery charge threshold
   if [ -e /sys/class/power_supply/BAT0/charge_control_end_threshold ]; then
+    if [ -e /sys/class/power_supply/BAT0/charge_control_start_threshold ]; then
+      echo 75 | sudo tee /sys/class/power_supply/BAT0/charge_control_start_threshold >/dev/null
+    fi
     echo 80 | sudo tee /sys/class/power_supply/BAT0/charge_control_end_threshold >/dev/null
   fi
 
   # Power profile used on this setup
   busctl set-property net.hadess.PowerProfiles /net/hadess/PowerProfiles \
     net.hadess.PowerProfiles ActiveProfile s power-saver 2>/dev/null || true
+}
+
+# AFK server mode: closing the lid keeps the machine running (that is the
+# "call it a day" path). Hibernate stays only as UPower's low-battery emergency
+# exit (PercentageAction=3). Pings are host-level because Hermes itself is
+# frozen when the system hibernates.
+configure_afk_server() {
+  echo "Configuring AFK server mode (lid close = keep running)"
+
+  # 1. Lid: closing it never sleeps the machine, on AC or battery, docked or not.
+  sudo sed -i \
+    -e 's/^#\?[[:space:]]*HandleLidSwitch=.*/HandleLidSwitch=ignore/' \
+    -e 's/^#\?[[:space:]]*HandleLidSwitchExternalPower=.*/HandleLidSwitchExternalPower=ignore/' \
+    -e 's/^#\?[[:space:]]*HandleLidSwitchDocked=.*/HandleLidSwitchDocked=ignore/' \
+    /etc/systemd/logind.conf
+  # Takes effect after: sudo systemctl restart systemd-logind (or a reboot)
+
+  # 2. battery-notify: direct Telegram ping on power events, independent of
+  #    Hermes. Silently no-ops until /etc/battery-notify.env is filled in.
+  mkdir -p "${HOME}/.local/bin"
+  cat > "${HOME}/.local/bin/battery-notify" <<'EOF'
+#!/bin/sh
+# Host-level Telegram ping on battery events (works while Hermes is frozen).
+# Needs /etc/battery-notify.env: TELEGRAM_BOT_TOKEN=... TELEGRAM_CHAT_ID=...
+ENV=/etc/battery-notify.env
+[ -r "$ENV" ] && . "$ENV"
+[ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ] || exit 0
+
+CURL=
+for c in /usr/bin/curl /usr/sbin/curl; do
+  [ -x "$c" ] && CURL=$c && break
+done
+[ -n "$CURL" ] || exit 0
+
+AC=/sys/class/power_supply/AC/online
+CAP=/sys/class/power_supply/BAT0/capacity
+[ -r "$AC" ] && [ -r "$CAP" ] || exit 0
+ONLINE=$(cat "$AC"); CAP=$(cat "$CAP")
+case "$ONLINE" in 0|1) ;; *) exit 0 ;; esac
+case "$CAP" in ''|*[!0-9]*) exit 0 ;; esac
+
+# One event at a time; udev can fire AC and BAT0 together.
+LOCK=/run/battery-notify.lock
+if FLOCK=$(command -v flock 2>/dev/null); then
+  exec 9>"$LOCK" 2>/dev/null || exit 0
+  "$FLOCK" -n 9 2>/dev/null || exit 0
+fi
+
+ST=/run/battery-notify.state
+touch "$ST" 2>/dev/null || exit 0
+. "$ST"   # LAST_ONLINE, SENT_LOW, SENT_CRIT
+
+msg() {
+  "$CURL" -fsS -m 10 -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+    --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" --data-urlencode "text=$1" >/dev/null 2>&1 || true
+}
+
+if [ "$ONLINE" = 1 ]; then
+  [ "${LAST_ONLINE:-0}" = 1 ] || msg "🔌 On AC."
+  printf 'LAST_ONLINE=1\nSENT_LOW=0\nSENT_CRIT=0\n' > "$ST"
+  exit 0
+fi
+
+[ "${LAST_ONLINE:-1}" = 1 ] && msg "⚡ On battery, ${CAP}%."
+if [ "$CAP" -le 5 ]; then
+  [ "${SENT_CRIT:-0}" = 0 ] && {
+    msg "🪫 ${CAP}% — hibernating soon."
+    printf 'LAST_ONLINE=0\nSENT_LOW=1\nSENT_CRIT=1\n' > "$ST"
+  }
+elif [ "$CAP" -le 20 ]; then
+  [ "${SENT_LOW:-0}" = 0 ] && {
+    msg "🔋 Battery ${CAP}%."
+    printf 'LAST_ONLINE=0\nSENT_LOW=1\nSENT_CRIT=0\n' > "$ST"
+  }
+else
+  printf 'LAST_ONLINE=0\n' > "$ST"
+fi
+exit 0
+EOF
+  chmod +x "${HOME}/.local/bin/battery-notify"
+
+  # 3. Fire on every power supply event.
+  sudo tee /etc/udev/rules.d/99-battery-notify.rules >/dev/null <<EOF
+# Telegram ping on AC/battery changes (AFK server mode).
+SUBSYSTEM=="power_supply", KERNEL=="AC|BAT0", ACTION=="add|change", RUN+="${HOME}/.local/bin/battery-notify"
+EOF
+  sudo udevadm control --reload-rules
+  sudo udevadm trigger --subsystem-match=power_supply
+
+  # 4. Env file skeleton — fill once after Hermes Telegram setup, keep secret.
+  if [ ! -f /etc/battery-notify.env ]; then
+    sudo tee /etc/battery-notify.env >/dev/null <<'EOF'
+# Copy from ~/.hermes/.env after Hermes Telegram setup:
+#   TELEGRAM_BOT_TOKEN=<bot token>
+#   TELEGRAM_CHAT_ID=<your id, the value of TELEGRAM_ALLOWED_USERS>
+TELEGRAM_BOT_TOKEN=
+TELEGRAM_CHAT_ID=
+EOF
+    sudo chmod 600 /etc/battery-notify.env
+  fi
+
+  # 5. hermes-run: pinned-image launcher (60s graceful stop = SQLite flush time).
+  cat > "${HOME}/.local/bin/hermes-run" <<'EOF'
+#!/bin/sh
+# Start/replace the Hermes gateway container.
+# Pin the tag per https://github.com/NousResearch/hermes-agent/releases
+[ "$(id -u)" -ne 0 ] || { echo "run as your user, not root" >&2; exit 1; }
+IMAGE="${HERMES_IMAGE:-nousresearch/hermes-agent:0.23.6}"
+docker stop -t 60 hermes 2>/dev/null || true
+docker rm -f hermes 2>/dev/null || true
+docker run -d --name hermes --restart unless-stopped \
+  --stop-timeout 60 \
+  -v "${HOME}/.hermes:/opt/data" \
+  -p 127.0.0.1:8642:8642 \
+  "$IMAGE" gateway run
+# One-time setup before first start:
+#   mkdir -p ~/.hermes
+#   docker run -it --rm -v ~/.hermes:/opt/data "$IMAGE" setup
+EOF
+  chmod +x "${HOME}/.local/bin/hermes-run"
+
+  echo "  → logind lid change needs: sudo systemctl restart systemd-logind (or reboot)"
 }
 
 stow_link() {
@@ -386,7 +533,9 @@ configure_default_apps
 stow_link
 configure_login
 configure_power_tweaks
+configure_afk_server
 configure_docker
+configure_firecrawl
 configure_systemd_services
 configure_power_key
 configure_io_scheduler
