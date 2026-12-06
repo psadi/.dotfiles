@@ -4,9 +4,11 @@
 #   secrets      : ./hermes.env (gitignored — fill in, never commit)
 #   data         : ~/.hermes volume (root-owned by the container; the nightly
 #                  hermes-backup timer archives it)
-#   exposure     : 127.0.0.1:8642 on the host only; `tailscale serve` fronts the
-#                  tailnet. api_server binds 0.0.0.0 INSIDE the container netns
-#                  (see /opt/data/config.yaml) — unreachable from LAN/public.
+#   exposure     : 127.0.0.1:8642 on the host only, kept for health checks and a
+#                  optional one-command webapp later (`tailscale serve --bg 8642`).
+#                  Daily interface is Telegram; admin via tailnet SSH (herdr).
+#                  api_server binds 0.0.0.0 INSIDE the container netns —
+#                  unreachable from LAN/public either way.
 name: hermes
 
 services:
