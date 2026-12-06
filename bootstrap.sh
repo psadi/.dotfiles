@@ -444,11 +444,13 @@ fi
 exit 0
 EOF
   chmod +x "${HOME}/.local/bin/battery-notify"
+# udev can fire before /home is mounted; keep the executable on the root fs.
+sudo install -Dm755 "${HOME}/.local/bin/battery-notify" /usr/local/bin/battery-notify
 
   # 3. Fire on every power supply event.
   sudo tee /etc/udev/rules.d/99-battery-notify.rules >/dev/null <<EOF
 # Telegram ping on AC/battery changes (AFK server mode).
-SUBSYSTEM=="power_supply", KERNEL=="AC|BAT0", ACTION=="add|change", RUN+="${HOME}/.local/bin/battery-notify"
+SUBSYSTEM=="power_supply", KERNEL=="AC|BAT0", ACTION=="add|change", RUN+="/usr/local/bin/battery-notify"
 EOF
   sudo udevadm control --reload-rules
   sudo udevadm trigger --subsystem-match=power_supply
