@@ -22,6 +22,10 @@ services:
       - "127.0.0.1:8642:8642"
     volumes:
       - ${HOME}/.hermes:/opt/data
+      # Project workspace: the agent's only writable surface besides its data dir.
+      # Rides the HERMES_UID/GID remap in hermes.env (uid 1000) so files stay
+      # yours on the host. Git pushes stay red-lined; the agent commits locally.
+      - ${HOME}/agentspace:/workspace/agentspace
     env_file:
       - ./hermes.env
     healthcheck:
