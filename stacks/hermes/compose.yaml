@@ -13,7 +13,7 @@ name: hermes
 
 services:
   hermes:
-    image: nousresearch/hermes-agent@sha256:1baa7699ef3578af3292b740558f413459adb486b546192367da782877e7d547  # stable cut 2026-12-02 (v0.23.6)
+    image: nousresearch/hermes-agent@sha256:26b503759c276c8cfee55026e47d3153226f9c82ee6d5eec9c6be4ec4e79588a  # stable cut 2026-12-16 (v1.0.5)
     container_name: hermes
     command: gateway run          # explicit: image has no default CMD (docs form)
     restart: unless-stopped
