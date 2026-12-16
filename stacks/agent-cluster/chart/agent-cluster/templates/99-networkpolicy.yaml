@@ -34,3 +34,34 @@ spec:
   ingress:
     - from: [{podSelector: {matchLabels: {app: controller}}}]
       ports: [{protocol: TCP, port: 8080}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-chief-to-workers-web
+  namespace: agents
+spec:
+  podSelector:
+    matchExpressions:
+      - {key: role, operator: In, values: [manager, planner, researcher]}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: chief}}}]
+      ports: [{protocol: TCP, port: 9120}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-agent-roomlink
+  namespace: agents
+spec:
+  podSelector:
+    matchExpressions:
+      - {key: role, operator: In, values: [manager, planner, researcher]}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - {key: role, operator: In, values: [chief, manager, planner, researcher]}
+      ports: [{protocol: TCP, port: 8443}]

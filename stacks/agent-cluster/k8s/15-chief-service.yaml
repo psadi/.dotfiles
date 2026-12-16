@@ -6,3 +6,4 @@ spec:
   ports:
     - {name: web, port: 9120, targetPort: 9120}
     - {name: api, port: 8642, targetPort: 8642}
+    - {name: roomlink, port: 8443, targetPort: 8443}
