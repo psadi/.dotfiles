@@ -1,0 +1,11 @@
+[Unit]
+Description=Magnitude local inference
+After=network-online.target
+
+[Service]
+ExecStart=%h/.magnitude/bin/magnitude serve
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

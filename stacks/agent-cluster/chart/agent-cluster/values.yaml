@@ -1,0 +1,5 @@
+# Secrets are created out-of-band and referenced by name; never put tokens here.
+secrets:
+  hermesEnv: hermes-env
+  githubEnv: github-env
+  controllerAuth: controller-auth

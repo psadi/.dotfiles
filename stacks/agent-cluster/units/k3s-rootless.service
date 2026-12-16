@@ -1,0 +1,25 @@
+[Unit]
+Description=k3s (Rootless)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Environment=PATH=%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=LD_LIBRARY_PATH=%h/.local/lib
+ExecStart=%h/.local/bin/k3s server --rootless --snapshotter=fuse-overlayfs --data-dir=/mnt/vol-1/agent-cluster/k3s --write-kubeconfig=%h/.kube/k3s.yaml --write-kubeconfig-mode=600 --disable=traefik --disable=servicelb --disable=metrics-server
+ExecReload=/bin/kill -s HUP $MAINPID
+TimeoutSec=0
+RestartSec=2
+Restart=always
+StartLimitBurst=3
+StartLimitInterval=60s
+LimitNOFILE=infinity
+LimitNPROC=infinity
+LimitCORE=infinity
+TasksMax=infinity
+Delegate=yes
+Type=simple
+KillMode=mixed
+
+[Install]
+WantedBy=default.target

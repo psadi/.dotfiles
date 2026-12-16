@@ -1,0 +1,40 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: controller-data, namespace: agents}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: controller, namespace: agents, labels: {app: controller}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: controller}}
+  template:
+    metadata: {labels: {app: controller}}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: controller
+          image: nousresearch/hermes-agent@sha256:26b503759c276c8cfee55026e47d3153226f9c82ee6d5eec9c6be4ec4e79588a
+          command: ["python3", "/opt/controller/server.py"]
+          envFrom: [{secretRef: {name: controller-auth}}]
+          ports: [{name: http, containerPort: 8080}]
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: 200m, memory: 256Mi}}
+          securityContext: {allowPrivilegeEscalation: false, seccompProfile: {type: RuntimeDefault}}
+          volumeMounts: [{name: data, mountPath: /data}, {name: app, mountPath: /opt/controller, readOnly: true}]
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: controller-data}
+        - name: app
+          configMap: {name: controller-server}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: controller, namespace: agents}
+spec:
+  selector: {app: controller}
+  ports: [{name: http, port: 8080, targetPort: 8080}]

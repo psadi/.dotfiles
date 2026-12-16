@@ -1,0 +1,33 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: planner, namespace: agents, labels: {app: planner, role: planner}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: planner}}
+  template:
+    metadata: {labels: {app: planner, role: planner}}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: planner
+          image: nousresearch/hermes-agent@sha256:26b503759c276c8cfee55026e47d3153226f9c82ee6d5eec9c6be4ec4e79588a
+          command: ["python3", "/opt/worker/server.py"]
+          envFrom: [{secretRef: {name: hermes-env}}, {secretRef: {name: github-env}}]
+          env: [{name: AGENT_ROLE, value: planner}, {name: HERMES_HOME, value: /opt/data}, {name: HOME, value: /opt/data}, {name: AGENT_TOOLSETS, value: "memory,skills,clarify,web"}]
+          ports: [{name: http, containerPort: 8080}]
+          resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: "1000m", memory: 2Gi}}
+          securityContext: {allowPrivilegeEscalation: false, seccompProfile: {type: RuntimeDefault}}
+          volumeMounts: [{name: data, mountPath: /opt/data}, {name: worker, mountPath: /opt/worker, readOnly: true}]
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: planner-data}
+        - name: worker
+          configMap: {name: worker-server}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: planner, namespace: agents}
+spec:
+  selector: {app: planner}
+  ports: [{name: http, port: 8080, targetPort: 8080}]

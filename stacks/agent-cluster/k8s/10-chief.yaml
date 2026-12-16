@@ -1,0 +1,37 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chief
+  namespace: agents
+  labels: {app: chief, role: chief}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: chief}
+  template:
+    metadata:
+      labels: {app: chief, role: chief}
+    spec:
+      restartPolicy: Always
+      automountServiceAccountToken: false
+      containers:
+        - name: chief
+          image: nousresearch/hermes-agent@sha256:26b503759c276c8cfee55026e47d3153226f9c82ee6d5eec9c6be4ec4e79588a
+          args: ["gateway", "run"]
+          envFrom:
+            - secretRef: {name: hermes-env}
+          ports:
+            - {name: api, containerPort: 8642}
+            - {name: web, containerPort: 9120}
+          resources:
+            requests: {cpu: 200m, memory: 512Mi}
+            limits: {cpu: "1500m", memory: 2Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            seccompProfile: {type: RuntimeDefault}
+          volumeMounts:
+            - {name: data, mountPath: /opt/data}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: chief-data}
