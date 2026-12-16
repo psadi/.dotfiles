@@ -1,0 +1,39 @@
+#!/bin/bash
+set -u
+export KUBECONFIG="$HOME/.kube/k3s.yaml"
+STATE="$HOME/.local/state/magnitude-watch.mode"
+mkdir -p "$HOME/.local/state"
+MODE=$(cat "$STATE" 2>/dev/null || echo cloud)
+OC_KEY=$(kubectl -n agents get secret hermes-env -o jsonpath='{.data.OPENCODE_GO_API_KEY}' | base64 -d)
+MAG_KEY=$(grep '^MAGNITUDE_API_KEY=' "$HOME/.config/agent-cluster/magnitude.env" | cut -d= -f2)
+cloud_up() { [ "$(curl -s -m 8 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $OC_KEY" https://opencode.ai/inference/go/openai/v1/models)" = 200 ]; }
+local_up() { [ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $MAG_KEY" http://172.17.0.1:10100/inference/v1/models)" = 200 ]; }
+apply_mode() {
+  local mode="$1"
+  local pod; pod=$(kubectl -n agents get pod -l app=chief -o jsonpath='{.items[0].metadata.name}')
+  kubectl -n agents exec -i "$pod" -- python3 - "$mode" <<'PY'
+import sys,re
+mode=sys.argv[1]; p='/opt/data/config.yaml'; s=open(p).read()
+s=re.sub(r'\nproviders:\n(?:  .*\n|    .*\n)+', '\n', s)
+if mode=='local':
+    fb=open('/opt/data/fallback/magnitude-provider.yaml').read()
+    s=s.rstrip()+"\n\n"+fb
+    prov='custom:magnitude'; model='hf:ggml-org/Qwen3.5-4B-GGUF/Qwen3.5-4B-Q4_K_M.gguf'
+else:
+    prov='opencode-go'; model='deepseek-v4.1-flash'
+s=re.sub(r'(?m)^model:\n(?:  .*\n)+', f'model:\n  provider: {prov}\n  default: {model}\n', s, count=1)
+open(p,'w').write(s)
+PY
+  kubectl -n agents rollout restart deployment/chief >/dev/null
+  kubectl -n agents rollout status deployment/chief --timeout=90s >/dev/null 2>&1 || true
+  systemctl --user restart chief-web-forward.service >/dev/null 2>&1 || true
+  echo "$mode" > "$STATE"
+}
+while true; do
+  if cloud_up; then
+    if [ "$MODE" != "cloud" ]; then echo "$(date -Is) OpenCode up -> switching chief to cloud"; apply_mode cloud; MODE=cloud; fi
+  else
+    if local_up && [ "$MODE" != "local" ]; then echo "$(date -Is) OpenCode down -> switching chief to local Magnitude"; apply_mode local; MODE=local; fi
+  fi
+  sleep 20
+done
