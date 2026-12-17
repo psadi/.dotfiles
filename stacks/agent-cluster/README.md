@@ -54,9 +54,13 @@ Each worker is a full Hermes gateway, not just a task wrapper:
 - Group chats owned by a gateway dispatch remote members over RoomLink HTTPS (`:8443`), so each
   member's turn runs in its own pod with its own config, secrets, tools and PVC. Workers keep
   `approvals.mode: manual` (required for remote room execution). Hosted-room member turns run
-  sequentially in roster order; put **Manager first** in Manager+Coder rooms so a fast
-  acknowledgement/metadata reply appears before Coder's long implementation turn. Room roster
-  order can be updated with `groups.members.update` once the room is idle.
+  sequentially in roster order, but order no longer controls whether the user is left in the dark:
+  Chief runs the `manager-overseer` plugin (`src/manager-overseer`, installed at
+  `/opt/data/plugins/manager-overseer` and enabled in Chief's `config.yaml`). Whenever a room has
+  Manager and at least one other bot, it appends an immediate Manager acknowledgement when work
+  starts and a Manager progress update every 30s while any member is running. These are
+  display-only `message.member` events (not referenced by `turn.settled`), so the apps render them
+  as Manager messages while the Discussion planner ignores them and continues scheduling normally.
 - Unused bundled channel plugins are disabled on Chief and workers (`platforms/whatsapp`,
   `platforms/whatsapp_cloud`, `platforms/google_chat`, `qqbot`, `weixin`) so those entries do not
   appear in the Channels UI; only Telegram + the Hermes Mobile connector are configured.

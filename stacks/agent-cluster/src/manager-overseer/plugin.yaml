@@ -1,0 +1,6 @@
+name: manager-overseer
+label: Manager Overseer
+kind: standalone
+version: "0.1.0"
+manifest_version: 2
+description: "Posts Manager acknowledgement and periodic progress updates in hosted Group Chats while other members work."
