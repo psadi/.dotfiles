@@ -8,8 +8,8 @@ hosted rooms from inside the gateway process and appends *uncommitted* Manager
 
 - one immediate acknowledgement when a new user message starts a discussion, promising findings,
   effort and the HITL approval gate;
-- sparse milestone heartbeats while a member task is running (2m, 5m, 10m, 20m, 30m, 45m, 60m,
-  then every 15m), never a fixed ticker and never duplicate messages across reloads.
+- one consolidated final summary (pending approvals / action needed) when the discussion settles.
+  No progress heartbeats or repeated "still working" messages.
 
 Uncommitted member events are rendered by the apps but ignored by the Discussion planner
 (only messages referenced by ``turn.settled`` enter the model transcript), so they never
@@ -441,41 +441,8 @@ class _Overseer:
             state["last_progress"] = time.time()
             return
 
-        if not active_member:
-            return
-        now = time.time()
-        started = active_member.get("started_at") or now
-        try:
-            elapsed = max(0.0, now - float(started))
-        except Exception:
-            elapsed = 0.0
-        if elapsed < _THRESHOLDS[0]:
-            return
-        if elapsed >= _THRESHOLDS[-1]:
-            milestone = _THRESHOLDS[-1] + int(elapsed // 900) * 900
-        else:
-            milestone = max(value for value in _THRESHOLDS if value <= elapsed)
-        # One deterministic message per (discussion, active attempt, milestone). Existing room
-        # events are checked first so plugin reloads/restarts never duplicate a heartbeat.
-        existing_ids = {str(event.get("event_id") or "") for event in discussion_events}
-        progress_id = "overseer-progress:" + self._digest(
-            room_id, discussion_id, active_id, str(active_member.get("started_at") or ""), milestone
-        )[:32]
-        if progress_id in existing_ids:
-            return
-        tool = active_member.get("tool")
-        text = f"Progress update: {active_name} is still working ({_elapsed(elapsed)})."
-        if tool:
-            text += f" Currently running: {tool}."
-        text += " No blocker reported; next update only at the next milestone or when there are findings."
-        self._append(
-            store, placement, room, members, manager, discussion_id, thread_id, source_seq,
-            event_id=progress_id,
-            task_id=f"overseer-progress:{self._digest(room_id, discussion_id)[:24]}",
-            text=text,
-        )
-        state["last_progress"] = now
-        state["active_member"] = active_id
+        # No heartbeat/progress messages: one acknowledgement above and one final summary below.
+        return
 
     def _maybe_decide(self, store, placement, room, members, manager, discussion_id, thread_id, source_seq,
                       *, user_event, events, discussion_events) -> bool:
