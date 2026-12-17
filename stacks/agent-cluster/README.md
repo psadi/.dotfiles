@@ -14,7 +14,8 @@ source of truth; the flat files in `k8s/` are mirrors for reference.
   no terminal/file/code-exec (Notion MCP removed after empty OAuth tokens parked it).
 - `coder` — own pod + PVCs (`coder-data`, `coder-workspaces` at `/workspace`), local image
   `local/agent-coder:0.2` (Hermes base + OpenCode CLI + mise + gh + git), DeepSeek v4.1-flash,
-  terminal/file/skills/todo/web toolsets limited to `/workspace`; GitHub push/create/API mutations
+  terminal/file/skills/todo/web toolsets limited to `/workspace` (`HERMES_WRITE_SAFE_ROOT=/workspace:/opt/data`
+  so `write_file`/`patch` can edit repos as well as scratch); GitHub push/create/API mutations
   hard-gated by approval hook. Service exposes `:8080`, `:9120`, `:8443`.
 - `sentinel` — watches controller audit and reports dispatch bursts to approvals.
 - Host `magnitude.service` — Qwen3.5 4B Q4_K_M on the Radeon Vulkan iGPU, exposed to k3s at
@@ -52,7 +53,10 @@ Each worker is a full Hermes gateway, not just a task wrapper:
   username/password hash as Chief for that direct access path.
 - Group chats owned by a gateway dispatch remote members over RoomLink HTTPS (`:8443`), so each
   member's turn runs in its own pod with its own config, secrets, tools and PVC. Workers keep
-  `approvals.mode: manual` (required for remote room execution).
+  `approvals.mode: manual` (required for remote room execution). Hosted-room member turns run
+  sequentially in roster order; put **Manager first** in Manager+Coder rooms so a fast
+  acknowledgement/metadata reply appears before Coder's long implementation turn. Room roster
+  order can be updated with `groups.members.update` once the room is idle.
 - Unused bundled channel plugins are disabled on Chief and workers (`platforms/whatsapp`,
   `platforms/whatsapp_cloud`, `platforms/google_chat`, `qqbot`, `weixin`) so those entries do not
   appear in the Channels UI; only Telegram + the Hermes Mobile connector are configured.

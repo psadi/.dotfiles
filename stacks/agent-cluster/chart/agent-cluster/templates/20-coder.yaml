@@ -55,6 +55,7 @@ spec:
             - {name: SSL_CERT_FILE, value: /etc/hermes-tls/ca.crt}
             - {name: HERMES_ROOM_LINK_URL, value: "https://coder.agents.svc.cluster.local:8443"}
             - {name: MISE_DATA_DIR, value: /opt/data/mise}
+            - {name: HERMES_WRITE_SAFE_ROOT, value: "/workspace:/opt/data"}
           ports:
             - {name: web, containerPort: 9120}
           resources: {requests: {cpu: 300m, memory: 512Mi}, limits: {cpu: 2, memory: 4Gi}}
