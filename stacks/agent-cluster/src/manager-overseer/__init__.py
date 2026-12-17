@@ -33,7 +33,7 @@ from pathlib import Path
 
 _STARTED = False
 _LOCK = threading.Lock()
-_POLL = float(os.environ.get("HERMES_MANAGER_OVERSEER_POLL", "2"))
+_POLL = float(os.environ.get("HERMES_MANAGER_OVERSEER_POLL", "5"))
 # Milestone-based heartbeats instead of a fixed ticker: first update after 2m, then
 # 5m, 10m, 20m, 30m, 45m, 60m, then every 15m. One message per crossed milestone.
 _THRESHOLDS = (120, 300, 600, 1200, 1800, 2700, 3600)

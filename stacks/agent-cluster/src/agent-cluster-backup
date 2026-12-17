@@ -31,5 +31,11 @@ backup_pod researcher researcher /opt/data researcher-data
 backup_pod coder coder /opt/data coder-data
 backup_pod coder coder /workspace coder-workspaces
 
+RETENTION="${BACKUP_RETENTION_DAYS:-14}"
+if [ "$RETENTION" -gt 0 ] 2>/dev/null; then
+  find "$HOME/agent-cluster-backups" -mindepth 1 -maxdepth 1 -type d \
+    -name '20[0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]' \
+    -mtime +"$RETENTION" -exec rm -rf {} + 2>/dev/null || true
+fi
 echo "backup complete: $DEST"
 ls -lh "$DEST"

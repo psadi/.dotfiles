@@ -73,6 +73,7 @@ spec:
             - {name: API_HOST, value: 127.0.0.1}
             - {name: API_PORT, value: "8642"}
             - {name: HTTP_SHIM_PORT, value: "8080"}
+            - {name: CLEANUP_INTERRUPTED_SESSIONS, value: "1"}
             - {name: ROOMLINK_TLS_PORT, value: "8443"}
             - {name: ROOMLINK_TLS_CERT, value: /etc/worker-tls/tls.crt}
             - {name: ROOMLINK_TLS_KEY, value: /etc/worker-tls/tls.key}
@@ -84,6 +85,7 @@ spec:
           resources: {requests: {cpu: 20m, memory: 32Mi}, limits: {cpu: 100m, memory: 128Mi}}
           securityContext: {allowPrivilegeEscalation: false, seccompProfile: {type: RuntimeDefault}}
           volumeMounts:
+            - {name: data, mountPath: /opt/data}
             - {name: worker, mountPath: /opt/worker, readOnly: true}
             - {name: tls, mountPath: /etc/worker-tls, readOnly: true}
       volumes:

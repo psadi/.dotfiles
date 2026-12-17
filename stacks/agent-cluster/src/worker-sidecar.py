@@ -20,8 +20,10 @@ import http.client
 import json
 import os
 import ssl
+import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -34,6 +36,7 @@ HTTP_SHIM_PORT = int(os.environ.get("HTTP_SHIM_PORT", "8080") or "0")
 TLS_PORT = int(os.environ.get("ROOMLINK_TLS_PORT", "8443") or "0")
 TLS_CERT = os.environ.get("ROOMLINK_TLS_CERT", "/etc/worker-tls/tls.crt")
 TLS_KEY = os.environ.get("ROOMLINK_TLS_KEY", "/etc/worker-tls/tls.key")
+CLEANUP_INTERRUPTED = os.environ.get("CLEANUP_INTERRUPTED_SESSIONS", "") == "1"
 
 
 # ---------------------------------------------------------------------------
@@ -183,6 +186,45 @@ class RoomLinkProxyHandler(BaseHTTPRequestHandler):
         self._proxy("OPTIONS")
 
 
+def _run_startup_cleanup() -> None:
+    env_cmd = [
+        "env", "HERMES_HOME=/opt/data", "HOME=/opt/data",
+        "/opt/hermes/.venv/bin/python3", "/opt/worker/cleanup.py",
+    ]
+    if os.path.exists("/usr/bin/setpriv"):
+        cmd = ["/usr/bin/setpriv", "--reuid=1000", "--regid=1000", "--clear-groups", *env_cmd]
+    else:
+        runuser = "/usr/sbin/runuser" if os.path.exists("/usr/sbin/runuser") else "runuser"
+        cmd = [runuser, "-u", "hermes", "--", *env_cmd]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=150)
+        for line in ((result.stdout or "") + (result.stderr or "")).splitlines():
+            if line.strip():
+                print(f"worker-sidecar: {line}", flush=True)
+    except Exception as exc:
+        print(f"worker-sidecar: startup cleanup failed: {exc}", flush=True)
+
+
+def _cleanup_watcher() -> None:
+    last_sig = None
+    while True:
+        try:
+            pid_path = "/opt/data/gateway.pid"
+            sig = (os.path.getmtime(pid_path), os.path.getsize(pid_path))
+            if last_sig is None:
+                last_sig = sig
+                _run_startup_cleanup()
+            elif sig != last_sig:
+                last_sig = sig
+                time.sleep(2)
+                _run_startup_cleanup()
+        except FileNotFoundError:
+            pass
+        except Exception:
+            pass
+        time.sleep(2)
+
+
 def main() -> int:
     servers = []
     if HTTP_SHIM_PORT:
@@ -201,6 +243,8 @@ def main() -> int:
     for label, srv in servers:
         threading.Thread(target=srv.serve_forever, daemon=True, name=f"worker-sidecar-{label}").start()
         print(f"worker-sidecar: {ROLE} {label} listening on {srv.server_address}", flush=True)
+    if CLEANUP_INTERRUPTED:
+        threading.Thread(target=_cleanup_watcher, daemon=True, name="worker-cleanup").start()
     try:
         threading.Event().wait()
     except KeyboardInterrupt:

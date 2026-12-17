@@ -153,8 +153,23 @@ docker save local/agent-coder:0.2 | ~/.local/bin/k3s ctr \
 
 Backups: `~/.dotfiles/stacks/agent-cluster/src/agent-cluster-backup` streams tar.gz copies of every
 PVC to `~/agent-cluster-backups/<timestamp>/` (restore by scaling the owning deployment down and
-untarring into the mounted PVC directory / recreating the pod). Tested locally; archives live under
-`~/agent-cluster-backups/`.
+untarring into the mounted PVC directory / recreating the pod). Archives older than 14 days are
+pruned automatically. Install/enable the daily 03:30 timer:
+
+```bash
+cp ~/.dotfiles/stacks/agent-cluster/units/agent-cluster-backup.{service,timer} ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now agent-cluster-backup.timer
+```
+
+Worker restart cleanup: `worker-http` runs a background watcher (`worker-sidecar.py` with
+`CLEANUP_INTERRUPTED_SESSIONS=1`) that, on pod start or gateway pid change, discovers sessions with
+`unknown` admissions and clears them via the worker's fenced RPC — cancel queued retries first, then
+resolve unknown as interrupted. The script is `/opt/worker/cleanup.py` (from `worker-startup-cleanup.py`).
+
+Manager overseer polling: `HERMES_MANAGER_OVERSEER_POLL` defaults to 5s (2s minimum for snappy
+acks/cards, 30s maximum practical before responses/cards feel stale). Polling is required because
+Hermes hosted rooms expose no push hook for room-log changes or controller approval state.
 
 If a worker is rebuilt/its PVC is lost, rewrite `/opt/data/config.yaml` (`webapp` 0.0.0.0:9120,
 `platforms.api_server` 127.0.0.1:8642, `platform_toolsets` for `cli` + `api_server`,

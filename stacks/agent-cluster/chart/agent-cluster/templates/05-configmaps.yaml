@@ -6,6 +6,8 @@ metadata:
 data:
   server.py: |-
 {{ .Files.Get "files/worker-sidecar.py" | indent 4 }}
+  cleanup.py: |-
+{{ .Files.Get "files/worker-cleanup.py" | indent 4 }}
 ---
 apiVersion: v1
 kind: ConfigMap
