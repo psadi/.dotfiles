@@ -28,6 +28,7 @@ import time
 import traceback
 import urllib.error
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 
 _STARTED = False
@@ -229,6 +230,13 @@ class _Overseer:
             for event in events
             if event.get("kind") == "message.member" and str(event.get("event_id") or "") in committed_ids
         )
+        try:
+            latest_user_at = float(
+                next((event.get("created_at") for event in reversed(events) if event.get("kind") == "message.user"), 0)
+                or 0
+            )
+        except Exception:
+            latest_user_at = 0.0
         for approval in self._pending_approvals:
             actor = str(approval.get("actor") or "")
             member = next(
@@ -249,7 +257,14 @@ class _Overseer:
                 task_id = str(identity_task_id or task.get("task_id") or f"controller-approval-{approval_id}")
                 generation = int(task.get("execution_generation") or 1)
             else:
-                if f"#{approval_id}" not in recent_text and f"approval {approval_id}" not in recent_text.lower():
+                try:
+                    created_at = datetime.fromisoformat(
+                        str(approval.get("created") or "").replace("Z", "+00:00")
+                    ).timestamp()
+                except Exception:
+                    created_at = 0.0
+                mentioned = f"#{approval_id}" in recent_text or f"approval {approval_id}" in recent_text.lower()
+                if not mentioned and not (latest_user_at and created_at >= latest_user_at):
                     continue
                 task_id = f"controller-approval-{approval_id}"
                 generation = 1
