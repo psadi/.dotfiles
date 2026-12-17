@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Snapshot every agent-cluster PVC via kubectl exec tar into a local backup directory.
+# Usage: agent-cluster-backup [dest-dir]
+set -euo pipefail
+export KUBECONFIG="${KUBECONFIG:-$HOME/.kube/k3s.yaml}"
+DEST="${1:-$HOME/agent-cluster-backups/$(date +%Y%m%d-%H%M%S)}"
+mkdir -p "$DEST"
+chmod 700 "$DEST"
+
+backup_pod() {
+  local app="$1" container="$2" path="$3" label="$4"
+  local pod
+  pod=$(kubectl -n agents get pod -l "app=$app" -o jsonpath='{.items[0].metadata.name}')
+  if [ -z "$pod" ]; then echo "skip $label: no pod" >&2; return 0; fi
+  echo "backing up $label from $pod:$path -> $DEST/$label.tar.gz"
+  # A live SQLite/socket tree can make tar exit 1 ("file changed as we read it");
+  # keep the archive as long as it was actually written.
+  if ! kubectl -n agents exec "$pod" -c "$container" -- tar czf - -C "$path" . > "$DEST/$label.tar.gz"; then
+    if [ ! -s "$DEST/$label.tar.gz" ]; then
+      echo "backup failed for $label" >&2
+      return 1
+    fi
+  fi
+}
+
+backup_pod chief chief /opt/data chief-data
+backup_pod controller controller /data controller-data
+backup_pod manager manager /opt/data manager-data
+backup_pod planner planner /opt/data planner-data
+backup_pod researcher researcher /opt/data researcher-data
+backup_pod coder coder /opt/data coder-data
+backup_pod coder coder /workspace coder-workspaces
+
+echo "backup complete: $DEST"
+ls -lh "$DEST"

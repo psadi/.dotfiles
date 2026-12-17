@@ -10,8 +10,12 @@ source of truth; the flat files in `k8s/` are mirrors for reference.
   the Telegram bot. No Composio config/tokens.
 - `controller` — dispatch/todo/audit/approvals HTTP API on `:8080`; `agentctl` on chief talks to it.
 - `manager` — own pod + PVC, Claude Haiku, **sole Composio holder** (Gmail/Calendar), no terminal/file/web.
-- `planner` / `researcher` — own pods + PVCs, GLM-5.3, read-only GitHub + Notion MCP (plus web),
-  no terminal/file/code-exec.
+- `planner` / `researcher` — own pods + PVCs, GLM-5.3, read-only GitHub MCP + web,
+  no terminal/file/code-exec (Notion MCP removed after empty OAuth tokens parked it).
+- `coder` — own pod + PVCs (`coder-data`, `coder-workspaces` at `/workspace`), local image
+  `local/agent-coder:0.2` (Hermes base + OpenCode CLI + mise + gh + git), DeepSeek v4.1-flash,
+  terminal/file/skills/todo/web toolsets limited to `/workspace`; GitHub push/create/API mutations
+  hard-gated by approval hook. Service exposes `:8080`, `:9120`, `:8443`.
 - `sentinel` — watches controller audit and reports dispatch bursts to approvals.
 - Host `magnitude.service` — Qwen3.5 4B Q4_K_M on the Radeon Vulkan iGPU, exposed to k3s at
   `magnitude.agents.svc.cluster.local:10100` (host `172.17.0.1`, stable Docker bridge).
@@ -32,18 +36,18 @@ Each worker is a full Hermes gateway, not just a task wrapper:
 - Profile metadata (`profile.yaml`) gives each worker a title/description:
   display names **Manager**, **Planner**, **Researcher**.
 - **Mobile app visibility**: the mobile client only lists Chief's local `/api/profiles`, so Chief's
-  gateway serves three local bridge profiles (`/opt/data/profiles/{manager,planner,researcher}`) with
-  `gateway.multiplex_profiles: true`. Each bridge profile is tool-less (`platform_toolsets: []` plus
-  `agent.disabled_toolsets: [mobile_device]`) and uses a `custom:<role>-worker` provider pointing at
-  that worker pod's TLS RoomLink API (`https://<role>.agents.svc.cluster.local:8443/v1`). The
+  gateway serves four local bridge profiles (`/opt/data/profiles/{manager,planner,researcher,coder}`)
+  with `gateway.multiplex_profiles: true`. Each bridge profile is tool-less (`platform_toolsets: []`
+  plus `agent.disabled_toolsets: [mobile_device]`) and uses a `custom:<role>-worker` provider pointing
+  at that worker pod's TLS RoomLink API (`https://<role>.agents.svc.cluster.local:8443/v1`). The
   worker's own Hermes agent executes the turn with its own model, SOUL, toolsets, MCP, memory and
   credentials in its own pod. Chief stores only the worker API client keys, not Composio/GitHub/Notion
   tokens.
-- Chief's shared connection registry no longer lists workers as remote machines (the mobile client
-  ignores it and local profiles would otherwise duplicate the roster).
+- Chief's shared connection registry lists only `local`; remote entries caused duplicate rosters in
+  Webapp/Desktop and are not used by the mobile client.
 - Host `agent-cluster-web-router.service` still listens on `127.0.0.1:9120` behind Tailscale Serve,
   routing root `/` to Chief (`chief-web-forward.service` on 9121) and `/manager`, `/planner`,
-  `/researcher` to the worker Webapps (`worker-web-forward-*.service` on 9131-9133) with
+  `/researcher`, `/coder` to the worker Webapps (`worker-web-forward-*.service` on 9131-9134) with
   `X-Forwarded-Prefix` for direct Webapp/browser access. Workers carry the same dashboard basic-auth
   username/password hash as Chief for that direct access path.
 - Group chats owned by a gateway dispatch remote members over RoomLink HTTPS (`:8443`), so each
@@ -51,23 +55,40 @@ Each worker is a full Hermes gateway, not just a task wrapper:
   `approvals.mode: manual` (required for remote room execution).
 
 NetworkPolicy ingress is restricted to:
-- chief → controller `:8080`
+- chief, manager, coder → controller `:8080` (dispatch + approval requests)
 - controller → workers `:8080`
 - chief → workers `:9120` (Webapp relay)
 - agent pods → workers `:8443` (RoomLink; chief is excluded from default-deny ingress so is reachable too)
+
+## Approval gate
+
+- Controller approvals API (`/approvals`, `/approvals/request`, `/approvals/<id>/approve|deny`) stores
+  fingerprinted, one-time approvals; `agentctl approvals|approve <id>|deny <id>` is the human UI.
+- Manager pod runs a fail-closed `pre_tool_call` hook on `tool_call|mcp__composio__.*`: read-only
+  Composio action slugs (Gmail/Calendar/Drive/Notion fetch/list/search/get) pass; anything else is
+  blocked with `APPROVAL_REQUIRED #<id>` until approved (consumed once). Remote bash/workbench tools
+  are excluded from manager's Composio server config.
+- Coder pod runs a fail-closed `pre_tool_call` hook on terminal commands matching `git push`,
+  `gh repo create/delete/edit`, `gh pr create/merge`, `gh release create`, `gh api` writes, or
+  `git send-email`; same controller approval flow.
+- Hooks read the controller token from the mounted `controller-auth` secret at
+  `/etc/controller-auth/AGENT_TOKEN`; controller pod is NetworkPolicy-accessible from manager/coder.
 
 ## Secrets / host files (not committed)
 
 - `~/.config/agent-cluster/worker-runtime.env` — per-worker `API_SERVER_KEY` and
   `HERMES_DASHBOARD_SESSION_TOKEN`; used to create the `manager-runtime`, `planner-runtime`,
-  `researcher-runtime` Kubernetes secrets.
+  `researcher-runtime`, `coder-runtime` Kubernetes secrets.
 - `~/.config/agent-cluster/tls/` — local CA + server cert/key with SANs for chief/manager/planner/
-  researcher service DNS names. Installed into ConfigMap `hermes-roomlink-ca` and Secret
+  researcher/coder service DNS names. Installed into ConfigMap `hermes-roomlink-ca` and Secret
   `hermes-roomlink-tls`. All agent pods trust it via `SSL_CERT_FILE=/etc/hermes-tls/ca.crt`.
 - `~/.config/agent-cluster/github.env` — GitHub token for the `github-env` secret.
 - `~/.config/agent-cluster/magnitude.env` — Magnitude API key + base URL.
 - Secrets in namespace `agents`: `hermes-env`, `github-env`, `controller-auth`,
-  `magnitude-env`, `manager-runtime`, `planner-runtime`, `researcher-runtime`, `hermes-roomlink-tls`.
+  `magnitude-env`, `manager-runtime`, `planner-runtime`, `researcher-runtime`, `coder-runtime`,
+  `hermes-roomlink-tls`.
+- k9s/`kubectl` use the merged `~/.kube/config`: context `tinkerpad-rootless` (from `~/.kube/k3s.yaml`)
+  is current; the previous `kiri` entry is preserved; backup at `~/.kube/config.pre-agent-cluster.bak`.
 
 To rotate worker dashboard tokens: update `worker-runtime.env`, re-create each `*-runtime` secret,
 then update the matching remote connection token in chief's `gateway-connections.json` (or re-run the
@@ -81,14 +102,30 @@ export PATH="$HOME/.local/bin:$PATH"
 helm upgrade agent-cluster ~/.dotfiles/stacks/agent-cluster/chart/agent-cluster \
   -n agents --force-conflicts --timeout 5m
 kubectl -n agents get pods -o wide
-systemctl --user restart chief-web-forward.service
+systemctl --user restart chief-web-forward.service agent-cluster-web-router.service
 
 # worker health from chief
 P=$(kubectl -n agents get pod -l app=chief -o jsonpath='{.items[0].metadata.name}')
 kubectl -n agents exec "$P" -c chief -- \
   curl -s --cacert /etc/hermes-tls/ca.crt \
   https://manager.agents.svc.cluster.local:8443/health
+
+# k9s / kubectl use merged kubeconfig directly (context tinkerpad-rootless)
+k9s
 ```
+
+Coder image rebuild/import (local-only, no registry):
+
+```bash
+docker build -t local/agent-coder:0.2 ~/.dotfiles/stacks/agent-cluster/coder
+docker save local/agent-coder:0.2 | ~/.local/bin/k3s ctr \
+  --address /run/user/1000/k3s/containerd/containerd.sock -n k8s.io images import -
+```
+
+Backups: `~/.dotfiles/stacks/agent-cluster/src/agent-cluster-backup` streams tar.gz copies of every
+PVC to `~/agent-cluster-backups/<timestamp>/` (restore by scaling the owning deployment down and
+untarring into the mounted PVC directory / recreating the pod). Tested locally; archives live under
+`~/agent-cluster-backups/`.
 
 If a worker is rebuilt/its PVC is lost, rewrite `/opt/data/config.yaml` (`webapp` 0.0.0.0:9120,
 `platforms.api_server` 127.0.0.1:8642, `platform_toolsets` for `cli` + `api_server`,
@@ -99,9 +136,14 @@ The bridge profiles live on Chief's PVC and are not in Git. Each has `config.yam
 (`<ROLE>_WORKER_API_KEY` + outer `API_SERVER_KEY`), `SOUL.md`, and `profile.yaml` (display/bot title);
 Chief's `config.yaml` has `gateway.multiplex_profiles: true`.
 
-## Known gaps
+## Cleanup / legacy
 
-- Notion MCP token files on planner/researcher are empty (`notion.json` 0 bytes), so Notion is parked
-  until `hermes -p ... mcp login notion` is redone; GitHub read-only MCP works.
-- Coder pods (OpenCode + mise local image) and hard approval gates for manager external writes are
-  still pending from the wider setup.
+- Old Docker Hermes compose stack and launcher were archived under `~/hermes-backups/` and removed
+  from the dotfiles; `bootstrap.sh` no longer configures `hermes-backup` or `hermes-stack`.
+  `~/.hermes` and `~/hermes-backups` remain as backups.
+- Planner/Researcher Notion MCP was removed from their configs (OAuth token files were empty); their
+  read-only GitHub MCP and web tools remain. Re-add Notion later after an interactive
+  `hermes -p planner mcp login notion` (and same for researcher) if needed.
+- Pod Security is namespace `baseline`; containers keep `allowPrivilegeEscalation: false` and
+  `seccompProfile: RuntimeDefault` (Hermes images start as root to drop to uid 1000, so `restricted`
+  would reject them).

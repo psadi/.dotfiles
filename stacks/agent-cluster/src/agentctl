@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+import json, sys, urllib.request, urllib.error
+BASE="http://controller:8080"
+def token():
+    try: return open("/opt/data/controller.token").read().strip()
+    except Exception: return ""
+def call(method, path, body=None):
+    req=urllib.request.Request(BASE+path, method=method,
+        data=(json.dumps(body).encode() if body is not None else None),
+        headers={"Content-Type":"application/json","X-Agent-Token":token()})
+    try:
+        return json.loads(urllib.request.urlopen(req, timeout=360).read().decode())
+    except urllib.error.HTTPError as e:
+        try: return json.loads(e.read().decode())
+        except Exception: return {"ok": False, "error": f"HTTP {e.code}"}
+def main():
+    a=sys.argv[1:]
+    if not a:
+        print("usage: agentctl dispatch <manager|planner|researcher|coder> <query...> | todos | todo-add <text> | audit | approvals | approve <id> | deny <id>")
+        return
+    cmd=a[0]
+    if cmd=="dispatch":
+        role=a[1]; query=" ".join(a[2:])
+        print(json.dumps(call("POST","/dispatch",{"role":role,"query":query}), ensure_ascii=False))
+    elif cmd=="todos": print(json.dumps(call("GET","/todos"), ensure_ascii=False))
+    elif cmd=="todo-add": print(json.dumps(call("POST","/todos",{"text":" ".join(a[1:])}), ensure_ascii=False))
+    elif cmd=="audit": print(json.dumps(call("GET","/audit"), ensure_ascii=False))
+    elif cmd=="approvals": print(json.dumps(call("GET","/approvals"), ensure_ascii=False))
+    elif cmd in ("approve","deny") and len(a)>=2:
+        if not a[1].isdigit(): print(json.dumps({"ok":False,"error":"approval id must be numeric"})); return
+        print(json.dumps(call("POST",f"/approvals/{int(a[1])}/{cmd}"), ensure_ascii=False))
+    else:
+        print("unknown command")
+if __name__=="__main__": main()

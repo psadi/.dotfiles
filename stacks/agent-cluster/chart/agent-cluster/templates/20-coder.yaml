@@ -1,0 +1,110 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: coder-data
+  namespace: agents
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: {requests: {storage: 2Gi}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: coder-workspaces
+  namespace: agents
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: {requests: {storage: 8Gi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: coder, namespace: agents, labels: {app: coder, role: coder}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: coder}}
+  template:
+    metadata: {labels: {app: coder, role: coder}}
+    spec:
+      automountServiceAccountToken: false
+      initContainers:
+        - name: init-workspace
+          image: local/agent-coder:0.2
+          imagePullPolicy: Never
+          command: ["sh", "-c"]
+          args: ["mkdir -p /workspace && chown 1000:1000 /workspace"]
+          securityContext: {allowPrivilegeEscalation: false, seccompProfile: {type: RuntimeDefault}}
+          volumeMounts:
+            - {name: workspaces, mountPath: /workspace}
+      containers:
+        - name: coder
+          image: local/agent-coder:0.2
+          imagePullPolicy: Never
+          args: ["gateway", "run"]
+          envFrom:
+            - secretRef: {name: hermes-env}
+            - secretRef: {name: github-env}
+            - secretRef: {name: coder-runtime}
+          env:
+            - {name: SSL_CERT_FILE, value: /etc/hermes-tls/ca.crt}
+            - {name: HERMES_ROOM_LINK_URL, value: "https://coder.agents.svc.cluster.local:8443"}
+            - {name: MISE_DATA_DIR, value: /opt/data/mise}
+          ports:
+            - {name: web, containerPort: 9120}
+          resources: {requests: {cpu: 300m, memory: 512Mi}, limits: {cpu: 2, memory: 4Gi}}
+          securityContext: {allowPrivilegeEscalation: false, seccompProfile: {type: RuntimeDefault}}
+          volumeMounts:
+            - {name: data, mountPath: /opt/data}
+            - {name: workspaces, mountPath: /workspace}
+            - {name: ca, mountPath: /etc/hermes-tls, readOnly: true}
+            - {name: controller-auth, mountPath: /etc/controller-auth, readOnly: true}
+        - name: worker-http
+          image: nousresearch/hermes-agent@sha256:26b503759c276c8cfee55026e47d3153226f9c82ee6d5eec9c6be4ec4e79588a
+          command: ["python3", "/opt/worker/server.py"]
+          env:
+            - {name: AGENT_ROLE, value: coder}
+            - {name: API_HOST, value: 127.0.0.1}
+            - {name: API_PORT, value: "8642"}
+            - {name: HTTP_SHIM_PORT, value: "8080"}
+            - {name: ROOMLINK_TLS_PORT, value: "8443"}
+            - {name: ROOMLINK_TLS_CERT, value: /etc/worker-tls/tls.crt}
+            - {name: ROOMLINK_TLS_KEY, value: /etc/worker-tls/tls.key}
+            - name: API_SERVER_KEY
+              valueFrom: {secretKeyRef: {name: coder-runtime, key: API_SERVER_KEY}}
+          ports:
+            - {name: http, containerPort: 8080}
+            - {name: roomlink, containerPort: 8443}
+          resources: {requests: {cpu: 20m, memory: 32Mi}, limits: {cpu: 100m, memory: 128Mi}}
+          securityContext: {allowPrivilegeEscalation: false, seccompProfile: {type: RuntimeDefault}}
+          volumeMounts:
+            - {name: worker, mountPath: /opt/worker, readOnly: true}
+            - {name: tls, mountPath: /etc/worker-tls, readOnly: true}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: coder-data}
+        - name: workspaces
+          persistentVolumeClaim: {claimName: coder-workspaces}
+        - name: ca
+          configMap: {name: hermes-roomlink-ca}
+        - name: worker
+          configMap: {name: worker-server}
+        - name: tls
+          secret: {secretName: hermes-roomlink-tls}
+        - name: controller-auth
+          secret: {secretName: controller-auth}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: coder, namespace: agents}
+spec:
+  selector: {app: coder}
+  ports:
+    - {name: http, port: 8080, targetPort: 8080}
+    - {name: web, port: 9120, targetPort: 9120}
+    - {name: roomlink, port: 8443, targetPort: 8443}

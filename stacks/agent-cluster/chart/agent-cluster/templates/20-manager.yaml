@@ -29,6 +29,7 @@ spec:
           volumeMounts:
             - {name: data, mountPath: /opt/data}
             - {name: ca, mountPath: /etc/hermes-tls, readOnly: true}
+            - {name: controller-auth, mountPath: /etc/controller-auth, readOnly: true}
         - name: worker-http
           image: nousresearch/hermes-agent@sha256:26b503759c276c8cfee55026e47d3153226f9c82ee6d5eec9c6be4ec4e79588a
           command: ["python3", "/opt/worker/server.py"]
@@ -59,6 +60,8 @@ spec:
           configMap: {name: worker-server}
         - name: tls
           secret: {secretName: hermes-roomlink-tls}
+        - name: controller-auth
+          secret: {secretName: controller-auth}
 ---
 apiVersion: v1
 kind: Service

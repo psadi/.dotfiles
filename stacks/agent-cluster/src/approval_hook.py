@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""Hermes pre_tool_call approval guard.
+
+Usage (from a Hermes profile config):
+    python /opt/data/hooks/approval_hook.py <manager|coder>
+
+Manager: read-only Composio actions pass; any other Composio action is hard-blocked
+until a matching approval exists in the cluster controller (POST /approvals/request).
+Coder: GitHub mutation commands (git push, gh repo create, gh api writes, ...) are
+hard-blocked until approved the same way.
+
+A blocked tool call prints Hermes's hook JSON:
+    {"action": "block", "message": "..."}
+If the controller already has an approved matching request, the hook allows the call
+(consuming the approval once) by printing {}.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+
+ROLE = (sys.argv[1] if len(sys.argv) > 1 else os.environ.get("APPROVAL_ROLE", "manager")).strip().lower()
+CONTROLLER = os.environ.get("CONTROLLER_URL", "http://controller:8080")
+TOKEN_PATH = os.environ.get("CONTROLLER_TOKEN_PATH", "/etc/controller-auth/AGENT_TOKEN")
+
+SAFE_COMPOSIO_TOOLS = frozenset({
+    "COMPOSIO_SEARCH_TOOLS",
+    "COMPOSIO_GET_TOOL_SCHEMAS",
+    "COMPOSIO_SEARCH_SKILLS",
+    "COMPOSIO_WAIT_FOR_CONNECTIONS",
+    "COMPOSIO_SUBMIT_FEEDBACK",
+})
+
+# Read-only action slugs allowed without human approval. Anything else (including an
+# unrecognised slug, missing slug, or any write verb) requires approval.
+READ_SLUG_PREFIXES = (
+    "GMAIL_FETCH_",
+    "GMAIL_LIST_",
+    "GMAIL_GET_",
+    "GMAIL_SEARCH",
+    "GOOGLECALENDAR_EVENTS_LIST",
+    "GOOGLECALENDAR_GET_",
+    "GOOGLECALENDAR_LIST",
+    "GOOGLECALENDAR_FIND_",
+    "GOOGLEDRIVE_FIND_",
+    "GOOGLEDRIVE_LIST_",
+    "GOOGLEDRIVE_GET_",
+    "NOTION_SEARCH",
+    "NOTION_FETCH",
+    "NOTION_QUERY",
+    "NOTION_GET",
+    "NOTION_LIST",
+)
+
+GITHUB_WRITE_PATTERNS = (
+    re.compile(r"\bgit\s+push\b", re.I),
+    re.compile(r"\bgh\s+repo\s+(create|delete|edit|rename|archive)\b", re.I),
+    re.compile(r"\bgh\s+pr\s+(create|merge|close|reopen|edit)\b", re.I),
+    re.compile(r"\bgh\s+release\s+(create|delete|edit)\b", re.I),
+    re.compile(r"\bgh\s+api\b.*(-X|--method)\s*(POST|PUT|PATCH|DELETE)\b", re.I),
+    re.compile(r"\bgit\s+send-email\b", re.I),
+)
+
+
+def read_token() -> str:
+    try:
+        return open(TOKEN_PATH, encoding="utf-8").read().strip()
+    except Exception:
+        return os.environ.get("AGENT_TOKEN", "").strip()
+
+
+def digest(value) -> str:
+    raw = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def request_approval(actor: str, action: str, detail: str, fingerprint: str) -> dict:
+    payload = json.dumps({
+        "actor": actor, "action": action[:200], "detail": detail[:2000], "fingerprint": fingerprint,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        CONTROLLER + "/approvals/request",
+        data=payload,
+        method="POST",
+        headers={"Content-Type": "application/json", "X-Agent-Token": read_token()},
+    )
+    with urllib.request.urlopen(req, timeout=12) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def block(message: str) -> None:
+    print(json.dumps({"action": "block", "message": message}, ensure_ascii=False))
+    sys.exit(0)
+
+
+def allow() -> None:
+    print("{}")
+    sys.exit(0)
+
+
+def normalize_calls(payload: dict) -> list[dict]:
+    name = str(payload.get("tool_name") or "")
+    args = payload.get("tool_input") or {}
+    if not isinstance(args, dict):
+        args = {}
+    if name == "tool_call":
+        raw_calls = args.get("calls")
+        if raw_calls is None and isinstance(args.get("name"), str):
+            raw_calls = [{"name": args.get("name"), "arguments": args.get("arguments")}]
+        if isinstance(raw_calls, str):
+            try:
+                raw_calls = json.loads(raw_calls, strict=False)
+            except Exception:
+                raw_calls = []
+        if isinstance(raw_calls, dict):
+            raw_calls = [raw_calls]
+        if not isinstance(raw_calls, list):
+            raw_calls = []
+        out = []
+        for entry in raw_calls:
+            if not isinstance(entry, dict):
+                continue
+            entry_args = entry.get("arguments")
+            if isinstance(entry_args, str):
+                try:
+                    entry_args = json.loads(entry_args, strict=False)
+                except Exception:
+                    entry_args = {}
+            if not isinstance(entry_args, dict):
+                entry_args = {}
+            out.append({"name": str(entry.get("name") or ""), "arguments": entry_args})
+        return out
+    return [{"name": name, "arguments": args}]
+
+
+def collect_slugs(value, found: list[str]) -> None:
+    if isinstance(value, dict):
+        for k, v in value.items():
+            lk = str(k).lower()
+            if lk in {"tool_slug", "slug", "action", "tool_name"} and isinstance(v, str) and v.strip():
+                found.append(v.strip().upper())
+            else:
+                collect_slugs(v, found)
+    elif isinstance(value, list):
+        for item in value:
+            collect_slugs(item, found)
+    elif isinstance(value, str):
+        # Some COMPOSIO_MULTI_EXECUTE_TOOL payloads embed the call list as JSON text.
+        text = value.strip()
+        if text.startswith("{") or text.startswith("["):
+            try:
+                collect_slugs(json.loads(text), found)
+            except Exception:
+                pass
+
+
+def composio_decision(call_name: str, arguments: dict) -> tuple[bool, str, str]:
+    """(needs_approval, action_label, summary)."""
+    bare = call_name.split("mcp__composio__", 1)[-1] if "mcp__composio__" in call_name else call_name
+    bare = bare.strip()
+    if bare in SAFE_COMPOSIO_TOOLS:
+        return False, "", ""
+    if bare == "COMPOSIO_MULTI_EXECUTE_TOOL":
+        slugs: list[str] = []
+        collect_slugs(arguments, slugs)
+        slugs = list(dict.fromkeys(slugs))
+        if slugs and all(s.startswith(READ_SLUG_PREFIXES) for s in slugs):
+            return False, "", ""
+        label = "composio:" + (",".join(slugs) if slugs else "MULTI_EXECUTE_TOOL(unparsed)")
+        return True, label[:180], json.dumps(arguments, ensure_ascii=False, default=str)[:1500]
+    return True, f"composio:{bare}"[:180], json.dumps(arguments, ensure_ascii=False, default=str)[:1500]
+
+
+def manager_check(calls: list[dict]) -> None:
+    risky = []
+    for call in calls:
+        name = str(call.get("name") or "")
+        if "composio" not in name.lower():
+            continue
+        needs, label, summary = composio_decision(name, call.get("arguments") or {})
+        if needs:
+            risky.append({"name": name, "arguments": call.get("arguments") or {}, "label": label, "summary": summary})
+    if not risky:
+        allow()
+    labels = ",".join(r["label"] for r in risky)
+    detail = "\n".join(f"{r['label']}: {r['summary']}" for r in risky)[:1900]
+    fp = digest([{"name": r["name"], "arguments": r["arguments"]} for r in risky])
+    try:
+        answer = request_approval("manager", f"composio_write:{labels}"[:200], detail, fp)
+    except Exception as exc:
+        block(f"APPROVAL_SERVICE_UNAVAILABLE: {exc}. Action blocked; no external write was executed.")
+    aid = answer.get("id")
+    if answer.get("allowed"):
+        allow()
+    status = answer.get("status", "pending")
+    if status == "denied":
+        block(f"APPROVAL_DENIED #{aid}: the human denied this {labels} action. Do not execute it.")
+    block(
+        f"APPROVAL_REQUIRED #{aid}: this external action ({labels}) needs explicit human approval. "
+        f"Do not retry the exact tool call until the human approves approval #{aid} "
+        f"(they can run: agentctl approve {aid}). Tell the user the approval id and the proposed action."
+    )
+
+
+def coder_check(calls: list[dict]) -> None:
+    risky = []
+    for call in calls:
+        name = str(call.get("name") or "")
+        args = call.get("arguments") or {}
+        if name in ("terminal", "shell", "run_command"):
+            command = str(args.get("command") or args.get("cmd") or "")
+            if any(p.search(command) for p in GITHUB_WRITE_PATTERNS):
+                risky.append({"name": name, "arguments": args, "command": command})
+    if not risky:
+        allow()
+    commands = "\n".join(r["command"] for r in risky)[:1500]
+    fp = digest([{"name": r["name"], "command": r["command"]} for r in risky])
+    label = "github:" + re.sub(r"\s+", " ", risky[0]["command"])[:140]
+    try:
+        answer = request_approval("coder", label[:200], commands, fp)
+    except Exception as exc:
+        block(f"APPROVAL_SERVICE_UNAVAILABLE: {exc}. Action blocked; no GitHub write was executed.")
+    aid = answer.get("id")
+    if answer.get("allowed"):
+        allow()
+    status = answer.get("status", "pending")
+    if status == "denied":
+        block(f"APPROVAL_DENIED #{aid}: the human denied this GitHub write. Do not execute it.")
+    block(
+        f"APPROVAL_REQUIRED #{aid}: GitHub push/create-repo action needs explicit human approval. "
+        f"Do not retry the exact command until the human approves approval #{aid} "
+        f"(they can run: agentctl approve {aid}). Proposed command: {risky[0]['command'][:300]}"
+    )
+
+
+def main() -> None:
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+    except Exception as exc:
+        block(f"APPROVAL_HOOK_INVALID_PAYLOAD: {exc}. Blocked fail-closed.")
+    calls = normalize_calls(payload)
+    if ROLE == "manager":
+        manager_check(calls)
+    elif ROLE == "coder":
+        coder_check(calls)
+    else:
+        block(f"APPROVAL_HOOK_UNKNOWN_ROLE: {ROLE!r}. Blocked fail-closed.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as exc:
+        print(json.dumps({"action": "block", "message": f"APPROVAL_HOOK_ERROR: {exc}. Blocked fail-closed."}))

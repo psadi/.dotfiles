@@ -18,7 +18,10 @@ spec:
   podSelector: {matchLabels: {app: controller}}
   policyTypes: [Ingress]
   ingress:
-    - from: [{podSelector: {matchLabels: {app: chief}}}]
+    - from:
+        - podSelector: {matchLabels: {app: chief}}
+        - podSelector: {matchLabels: {app: manager}}
+        - podSelector: {matchLabels: {app: coder}}
       ports: [{protocol: TCP, port: 8080}]
 ---
 apiVersion: networking.k8s.io/v1
@@ -29,7 +32,7 @@ metadata:
 spec:
   podSelector:
     matchExpressions:
-      - {key: role, operator: In, values: [manager, planner, researcher]}
+      - {key: role, operator: In, values: [manager, planner, researcher, coder]}
   policyTypes: [Ingress]
   ingress:
     - from: [{podSelector: {matchLabels: {app: controller}}}]
@@ -43,7 +46,7 @@ metadata:
 spec:
   podSelector:
     matchExpressions:
-      - {key: role, operator: In, values: [manager, planner, researcher]}
+      - {key: role, operator: In, values: [manager, planner, researcher, coder]}
   policyTypes: [Ingress]
   ingress:
     - from: [{podSelector: {matchLabels: {app: chief}}}]
@@ -57,11 +60,11 @@ metadata:
 spec:
   podSelector:
     matchExpressions:
-      - {key: role, operator: In, values: [manager, planner, researcher]}
+      - {key: role, operator: In, values: [manager, planner, researcher, coder]}
   policyTypes: [Ingress]
   ingress:
     - from:
         - podSelector:
             matchExpressions:
-              - {key: role, operator: In, values: [chief, manager, planner, researcher]}
+              - {key: role, operator: In, values: [chief, manager, planner, researcher, coder]}
       ports: [{protocol: TCP, port: 8443}]
