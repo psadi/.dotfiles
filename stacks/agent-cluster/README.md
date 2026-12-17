@@ -31,15 +31,21 @@ Each worker is a full Hermes gateway, not just a task wrapper:
     to the local API server, using the cluster-local TLS secret.
 - Profile metadata (`profile.yaml`) gives each worker a title/description:
   display names **Manager**, **Planner**, **Researcher**.
-- Chief's shared connection registry (webapp `gateway-connections.json`) has remote entries for
-  `manager`, `planner`, `researcher` (`authMode: token`) with phone-reachable URLs
-  `https://tinkerpad.taildfe236.ts.net/<role>`.
-- Host `agent-cluster-web-router.service` listens on `127.0.0.1:9120` (behind Tailscale Serve) and
-  routes `/manager`, `/planner`, `/researcher` to host port-forwards of the worker Webapps
-  (`worker-web-forward-*.service` on 9131-9133), adding `X-Forwarded-Prefix` and stripping the
-  prefix; root `/` goes to Chief via `chief-web-forward.service` on 9121. Workers also carry the
-  same dashboard basic-auth username/password hash as Chief so the Mobile app can add them as
-  self-hosted machines directly.
+- **Mobile app visibility**: the mobile client only lists Chief's local `/api/profiles`, so Chief's
+  gateway serves three local bridge profiles (`/opt/data/profiles/{manager,planner,researcher}`) with
+  `gateway.multiplex_profiles: true`. Each bridge profile is tool-less (`platform_toolsets: []` plus
+  `agent.disabled_toolsets: [mobile_device]`) and uses a `custom:<role>-worker` provider pointing at
+  that worker pod's TLS RoomLink API (`https://<role>.agents.svc.cluster.local:8443/v1`). The
+  worker's own Hermes agent executes the turn with its own model, SOUL, toolsets, MCP, memory and
+  credentials in its own pod. Chief stores only the worker API client keys, not Composio/GitHub/Notion
+  tokens.
+- Chief's shared connection registry no longer lists workers as remote machines (the mobile client
+  ignores it and local profiles would otherwise duplicate the roster).
+- Host `agent-cluster-web-router.service` still listens on `127.0.0.1:9120` behind Tailscale Serve,
+  routing root `/` to Chief (`chief-web-forward.service` on 9121) and `/manager`, `/planner`,
+  `/researcher` to the worker Webapps (`worker-web-forward-*.service` on 9131-9133) with
+  `X-Forwarded-Prefix` for direct Webapp/browser access. Workers carry the same dashboard basic-auth
+  username/password hash as Chief for that direct access path.
 - Group chats owned by a gateway dispatch remote members over RoomLink HTTPS (`:8443`), so each
   member's turn runs in its own pod with its own config, secrets, tools and PVC. Workers keep
   `approvals.mode: manual` (required for remote room execution).
@@ -88,6 +94,10 @@ If a worker is rebuilt/its PVC is lost, rewrite `/opt/data/config.yaml` (`webapp
 `platforms.api_server` 127.0.0.1:8642, `platform_toolsets` for `cli` + `api_server`,
 `HERMES_ROOM_LINK_URL` env) and `/opt/data/profile.yaml`; the Helm deployment supplies the gateway
 and sidecar.
+
+The bridge profiles live on Chief's PVC and are not in Git. Each has `config.yaml`, `.env`
+(`<ROLE>_WORKER_API_KEY` + outer `API_SERVER_KEY`), `SOUL.md`, and `profile.yaml` (display/bot title);
+Chief's `config.yaml` has `gateway.multiplex_profiles: true`.
 
 ## Known gaps
 
