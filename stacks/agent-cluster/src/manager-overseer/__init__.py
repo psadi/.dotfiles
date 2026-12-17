@@ -242,8 +242,11 @@ class _Overseer:
             task = live_tasks.get(member_id)
             approval_id = str(approval.get("id"))
             if task is not None:
-                identity = task.get("identity") or {}
-                task_id = str(identity.get("task_id") or task.get("task_id") or f"controller-approval-{approval_id}")
+                identity = task.get("identity")
+                identity_task_id = getattr(identity, "task_id", None)
+                if identity_task_id is None and isinstance(identity, dict):
+                    identity_task_id = identity.get("task_id")
+                task_id = str(identity_task_id or task.get("task_id") or f"controller-approval-{approval_id}")
                 generation = int(task.get("execution_generation") or 1)
             else:
                 if f"#{approval_id}" not in recent_text and f"approval {approval_id}" not in recent_text.lower():
