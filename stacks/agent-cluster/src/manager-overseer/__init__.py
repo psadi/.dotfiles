@@ -604,10 +604,23 @@ class _Overseer:
             str(row.get("id")): row for row in pending if isinstance(row, dict) and row.get("status") == "pending"
         }
         if not pending_map:
-            return False
+            reference = f"Approval #{explicit.group(1)}" if explicit is not None else "That earlier item"
+            self._append(
+                store, placement, room, members, manager, discussion_id, thread_id, source_seq,
+                event_id=decision_id,
+                task_id=f"overseer-decision:{self._digest(room_id, discussion_id)[:24]}",
+                text=f"{reference} is not pending — it was already handled. Nothing needed from you right now.",
+            )
+            return True
         if explicit is not None:
             if explicit.group(1) not in pending_map:
-                return False
+                self._append(
+                    store, placement, room, members, manager, discussion_id, thread_id, source_seq,
+                    event_id=decision_id,
+                    task_id=f"overseer-decision:{self._digest(room_id, discussion_id)[:24]}",
+                    text=f"Approval #{explicit.group(1)} is not pending — it may already be decided. Nothing changed.",
+                )
+                return True
             targets = [pending_map[explicit.group(1)]]
         elif len(pending_map) == 1:
             targets = list(pending_map.values())
