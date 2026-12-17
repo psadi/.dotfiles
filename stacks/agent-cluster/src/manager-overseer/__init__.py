@@ -6,9 +6,10 @@ finishes, regardless of where Manager sits in the roster. This Chief-only plugin
 hosted rooms from inside the gateway process and appends *uncommitted* Manager
 ``message.member`` events to the room log:
 
-- an immediate acknowledgement when a new user message starts a discussion;
-- periodic progress updates while another member's task is running (elapsed time, member,
-  current tool when known).
+- one immediate acknowledgement when a new user message starts a discussion, promising findings,
+  effort and the HITL approval gate;
+- sparse milestone heartbeats while a member task is running (2m, 5m, 10m, 20m, 30m, 45m, 60m,
+  then every 15m), never a fixed ticker and never duplicate messages across reloads.
 
 Uncommitted member events are rendered by the apps but ignored by the Discussion planner
 (only messages referenced by ``turn.settled`` enter the model transcript), so they never
@@ -28,8 +29,10 @@ from pathlib import Path
 
 _STARTED = False
 _LOCK = threading.Lock()
-_INTERVAL = int(os.environ.get("HERMES_MANAGER_OVERSEER_INTERVAL", "30"))
 _POLL = float(os.environ.get("HERMES_MANAGER_OVERSEER_POLL", "2"))
+# Milestone-based heartbeats instead of a fixed ticker: first update after 2m, then
+# 5m, 10m, 20m, 30m, 45m, 60m, then every 15m. One message per crossed milestone.
+_THRESHOLDS = (120, 300, 600, 1200, 1800, 2700, 3600)
 _LOG_PATH = Path("/opt/data/plugin-data/manager-overseer/overseer.log")
 
 
@@ -160,13 +163,20 @@ class _Overseer:
         if not has_ack:
             if active_member is not None and active_id != manager_id:
                 text = (
-                    f"Received — I'm overseeing this request and will post progress updates. "
-                    f"{active_name} is working on it now."
+                    "Received — I'm assessing the findings, effort, risk and approval gate. "
+                    f"{active_name} is investigating now; I'll report back with a concise summary and "
+                    "won't run any external changes without your approval."
                 )
             elif active_member is not None:
-                text = "Received — I'm working on this now and will post progress updates as I go."
+                text = (
+                    "Received — I'm assessing the findings, effort, risk and approval gate now. "
+                    "I'll report back with a concise summary and won't run any external changes without your approval."
+                )
             else:
-                text = "Received — I'm overseeing this request and will post progress updates as the team works."
+                text = (
+                    "Received — I'm overseeing this request and will report findings, effort and any approval gate. "
+                    "No external changes will run without your approval."
+                )
             self._append(
                 store, placement, room, members, manager, discussion_id, thread_id, source_seq,
                 event_id=f"overseer-ack:{self._digest(room_id, discussion_id)[:32]}",
@@ -179,33 +189,33 @@ class _Overseer:
         if not active_member:
             return
         now = time.time()
-        last = float(state.get("last_progress") or 0.0)
-        latest_posted = max(
-            (
-                float(event.get("created_at") or 0)
-                for event in discussion_events
-                if _is_overseer_event(event)
-                and str((event.get("actor") or {}).get("id")) == manager_id
-                and str((event.get("payload") or {}).get("task_id") or "").startswith("overseer-progress")
-            ),
-            default=0.0,
-        )
-        if now - max(last, latest_posted) < _INTERVAL:
-            return
         started = active_member.get("started_at") or now
         try:
             elapsed = max(0.0, now - float(started))
         except Exception:
             elapsed = 0.0
+        if elapsed < _THRESHOLDS[0]:
+            return
+        if elapsed >= _THRESHOLDS[-1]:
+            milestone = _THRESHOLDS[-1] + int(elapsed // 900) * 900
+        else:
+            milestone = max(value for value in _THRESHOLDS if value <= elapsed)
+        # One deterministic message per (discussion, active attempt, milestone). Existing room
+        # events are checked first so plugin reloads/restarts never duplicate a heartbeat.
+        existing_ids = {str(event.get("event_id") or "") for event in discussion_events}
+        progress_id = "overseer-progress:" + self._digest(
+            room_id, discussion_id, active_id, str(active_member.get("started_at") or ""), milestone
+        )[:32]
+        if progress_id in existing_ids:
+            return
         tool = active_member.get("tool")
         text = f"Progress update: {active_name} is still working ({_elapsed(elapsed)})."
         if tool:
             text += f" Currently running: {tool}."
-        text += " No blocker reported so far; I'll keep you posted."
-        bucket = int(now // max(1, _INTERVAL))
+        text += " No blocker reported; next update only at the next milestone or when there are findings."
         self._append(
             store, placement, room, members, manager, discussion_id, thread_id, source_seq,
-            event_id=f"overseer-progress:{self._digest(room_id, discussion_id, bucket)[:32]}",
+            event_id=progress_id,
             task_id=f"overseer-progress:{self._digest(room_id, discussion_id)[:24]}",
             text=text,
         )
