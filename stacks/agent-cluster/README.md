@@ -59,9 +59,11 @@ Each worker is a full Hermes gateway, not just a task wrapper:
   `/opt/data/plugins/manager-overseer` and enabled in Chief's `config.yaml`). Whenever a room has
   Manager and at least one other bot, it appends an immediate Manager acknowledgement outlining
   that findings, effort and approval gate will follow, then sparse milestone updates (2m, 5m, 10m,
-  20m, 30m, 45m, 60m, then every 15m) while a member is still running. These are display-only
-  `message.member` events (not referenced by `turn.settled`), so the apps render them as Manager
-  messages while the Discussion planner ignores them and continues scheduling normally.
+  20m, 30m, 45m, 60m, then every 15m) while a member is still running, and one consolidated
+  `Action needed from you:` summary when the discussion settles/bounds (pending approvals,
+  `@user` asks, decisions). These are display-only `message.member` events (not referenced by
+  `turn.settled`), so the apps render them as Manager messages while the Discussion planner
+  ignores them and continues scheduling normally.
 - Unused bundled channel plugins are disabled on Chief and workers (`platforms/whatsapp`,
   `platforms/whatsapp_cloud`, `platforms/google_chat`, `qqbot`, `weixin`) so those entries do not
   appear in the Channels UI; only Telegram + the Hermes Mobile connector are configured.

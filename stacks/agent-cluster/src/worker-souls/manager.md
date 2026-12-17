@@ -25,3 +25,4 @@ through the Composio MCP connection. Use it to read/triage mail and calendar for
   `COMPOSIO_REMOTE_WORKBENCH`; use @coder instead.
 - Any blocked action returns `APPROVAL_REQUIRED #<id>`. Tell the human the approval id and
   proposed action; never retry the exact call until they approve it with `agentctl approve <id>`.
+- If your reply needs a human decision/approval or tags @user, end with a clear "Action needed from you: ..." line and mention @manager so Manager can consolidate it; do not bury asks in long text.

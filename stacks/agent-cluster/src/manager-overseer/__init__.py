@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -137,15 +138,28 @@ class _Overseer:
             self._seen[key] = state
         elif state.get("discussion_id") != discussion_id:
             state.update({"discussion_id": discussion_id, "last_progress": 0.0, "active": False})
+        discussion_events = [
+            event for event in events
+            if (event.get("payload") or {}).get("discussion_event_id") == discussion_id
+        ]
+        terminal = any(
+            event.get("kind") == "room.activity"
+            and (event.get("payload") or {}).get("discussion_event_id") == discussion_id
+            and (event.get("payload") or {}).get("status") in {"settled", "bounded"}
+            for event in events
+        )
+        if terminal:
+            state["active"] = False
+            self._final_summary(
+                store, placement, room, members, manager, discussion_id, thread_id, source_seq,
+                events=events, discussion_events=discussion_events,
+            )
+            return
         if not working:
             state["active"] = False
             return
         state["active"] = True
 
-        discussion_events = [
-            event for event in events
-            if (event.get("payload") or {}).get("discussion_event_id") == discussion_id
-        ]
         manager_id = str(manager.get("member_id"))
         has_ack = any(
             _is_overseer_event(event)
@@ -221,6 +235,71 @@ class _Overseer:
         )
         state["last_progress"] = now
         state["active_member"] = active_id
+
+    def _final_summary(self, store, placement, room, members, manager, discussion_id, thread_id, source_seq,
+                       *, events, discussion_events) -> None:
+        """Post one consolidated 'Action needed from you' summary when a discussion settles."""
+        final_id = f"overseer-final:{self._digest(room['room_id'], discussion_id)[:32]}"
+        if any(str(event.get("event_id") or "") == final_id for event in events):
+            return
+        committed_ids = {
+            str((event.get("payload") or {}).get("message_event_id") or "")
+            for event in discussion_events
+            if event.get("kind") == "turn.settled"
+            and (event.get("payload") or {}).get("passed") is False
+        }
+        member_messages = [
+            event for event in discussion_events
+            if event.get("kind") == "message.member"
+            and str(event.get("event_id") or "") in committed_ids
+        ]
+        approvals: dict[str, str] = {}
+        action_lines: list[str] = []
+        approval_re = re.compile(
+            r"(?:APPROVAL_REQUIRED\s*#?|approval\s*#|agentctl\s+(?:approve|deny)\s+)(\d+)", re.IGNORECASE
+        )
+        action_re = re.compile(
+            r"@user\b|\baction needed\b|\bneeds your\b|\bwaiting on approval\b|\bplease (?:confirm|decide|advise)\b",
+            re.IGNORECASE,
+        )
+        for event in member_messages:
+            text = str((event.get("payload") or {}).get("text") or "")
+            for raw_line in text.splitlines():
+                line = " ".join(raw_line.split())
+                if not line:
+                    continue
+                for match in approval_re.finditer(line):
+                    # Keep the latest mention of each approval id as its context.
+                    approvals[match.group(1)] = line[:300]
+                if action_re.search(line):
+                    action_lines.append(line[:300])
+        lines = ["Action needed from you:"]
+        if approvals:
+            for approval_id, note in approvals.items():
+                lines.append(
+                    f"- Approval #{approval_id} is pending. Run `agentctl approve {approval_id}` to allow it "
+                    f"or `agentctl deny {approval_id}` to refuse."
+                )
+                if note:
+                    lines.append(f"  Context: {note}")
+            for line in action_lines[:4]:
+                cleaned = re.sub(r"^@user\s+", "", line, flags=re.IGNORECASE).strip()
+                if cleaned and not any(f"#{aid}" in cleaned for aid in approvals):
+                    lines.append(f"- {cleaned}")
+        elif action_lines:
+            for line in action_lines[:6]:
+                cleaned = re.sub(r"^@user\s+", "", line, flags=re.IGNORECASE).strip()
+                if cleaned:
+                    lines.append(f"- {cleaned}")
+        else:
+            lines = ["Action needed from you: none right now. No external changes will run without your approval."]
+        text = "\n".join(lines)[:1800]
+        self._append(
+            store, placement, room, members, manager, discussion_id, thread_id, source_seq,
+            event_id=final_id,
+            task_id=f"overseer-final:{self._digest(room['room_id'], discussion_id)[:24]}",
+            text=text,
+        )
 
     @staticmethod
     def _member_name(members: list[dict], member_id) -> str:
