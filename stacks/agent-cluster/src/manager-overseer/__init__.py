@@ -666,37 +666,48 @@ class _Overseer:
             if event.get("kind") == "message.member"
             and str(event.get("event_id") or "") in committed_ids
         ]
-        approvals: dict[str, str] = {}
-        action_lines: list[str] = []
-        approval_re = re.compile(
-            r"(?:APPROVAL_REQUIRED\s*#?|approval\s*#|agentctl\s+(?:approve|deny)\s+)(\d+)", re.IGNORECASE
+        self._refresh_pending_approvals()
+        room_actors = {
+            str(member.get("member_id") or "") for member in members
+        } | {
+            str(member.get("handle") or "") for member in members
+        } | {
+            str(member.get("profile") or "") for member in members
+        }
+        pending_ids = sorted(
+            {
+                str(row.get("id"))
+                for row in self._pending_approvals
+                if str(row.get("actor") or "") in room_actors
+            },
+            key=lambda value: int(value) if value.isdigit() else 0,
         )
+        action_lines: list[str] = []
         action_re = re.compile(
-            r"@user\b|\baction needed\b|\bneeds your\b|\bwaiting on approval\b|\bplease (?:confirm|decide|advise)\b",
+            r"@user\b|\baction needed\b|\bneeds your\b|\bplease (?:confirm|decide|choose|advise)\b|\bshould i\b",
             re.IGNORECASE,
         )
-        for event in member_messages:
-            text = str((event.get("payload") or {}).get("text") or "")
-            for raw_line in text.splitlines():
+        if member_messages and not pending_ids:
+            latest_committed = member_messages[-1]
+            for raw_line in str((latest_committed.get("payload") or {}).get("text") or "").splitlines():
                 line = " ".join(raw_line.split())
-                if not line:
+                if not action_re.search(line):
                     continue
-                for match in approval_re.finditer(line):
-                    approvals.setdefault(match.group(1), line[:300])
-                if action_re.search(line):
-                    action_lines.append(line[:300])
-        lines = ["Action needed from you:"]
-        if approvals:
-            for approval_id in sorted(approvals, key=lambda value: int(value) if value.isdigit() else 0):
-                lines.append(f"- Approval #{approval_id} — use the Allow once / Deny card above.")
-        elif action_lines:
-            for line in action_lines[:3]:
+                if re.search(r"#\d+|\bapproval\b|\bagentctl\b|\bPR\b|\bCI\b", line):
+                    continue
                 cleaned = re.sub(r"@[A-Za-z0-9][A-Za-z0-9._:-]*", "", line).strip()
                 if cleaned:
-                    lines.append(f"- {cleaned[:220]}")
+                    action_lines.append(cleaned[:220])
+        lines = ["Action needed from you:"]
+        if pending_ids:
+            for approval_id in pending_ids:
+                lines.append(f"- Approval #{approval_id} — use the Allow once / Deny card above.")
+        elif action_lines:
+            for line in action_lines[:2]:
+                lines.append(f"- {line}")
         else:
             lines = ["Done — nothing needed from you right now."]
-        text = "\n".join(lines)[:900]
+        text = "\n".join(lines)[:600]
         self._append(
             store, placement, room, members, manager, discussion_id, thread_id, source_seq,
             event_id=final_id,
