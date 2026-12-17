@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Local host HTTP/WebSocket path router behind Tailscale Serve.
+
+Tailscale Serve forwards https://tinkerpad.taildfe236.ts.net/ to 127.0.0.1:9120.
+This router sends root paths to Chief's Webapp (127.0.0.1:9121) and mounts each
+worker Webapp under a path prefix:
+
+    /manager/...     -> 127.0.0.1:9131/...  (X-Forwarded-Prefix: /manager)
+    /planner/...     -> 127.0.0.1:9132/...  (X-Forwarded-Prefix: /planner)
+    /researcher/...  -> 127.0.0.1:9133/...  (X-Forwarded-Prefix: /researcher)
+
+HTTP requests use Connection: close so each request is rewritten independently;
+WebSocket upgrades are passed through as a raw bidirectional tunnel after the
+initial header rewrite.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+
+LISTEN_HOST = os.environ.get("WEB_ROUTER_HOST", "127.0.0.1")
+LISTEN_PORT = int(os.environ.get("WEB_ROUTER_PORT", "9120"))
+CHIEF_HOST = os.environ.get("CHIEF_WEB_HOST", "127.0.0.1")
+CHIEF_PORT = int(os.environ.get("CHIEF_WEB_PORT", "9121"))
+
+PREFIXES = {
+    "/manager": (os.environ.get("MANAGER_WEB_HOST", "127.0.0.1"), int(os.environ.get("MANAGER_WEB_PORT", "9131"))),
+    "/planner": (os.environ.get("PLANNER_WEB_HOST", "127.0.0.1"), int(os.environ.get("PLANNER_WEB_PORT", "9132"))),
+    "/researcher": (os.environ.get("RESEARCHER_WEB_HOST", "127.0.0.1"), int(os.environ.get("RESEARCHER_WEB_PORT", "9133"))),
+}
+
+HEADER_LIMIT = 128 * 1024
+BUFSIZE = 65536
+
+
+async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    try:
+        while True:
+            data = await reader.read(BUFSIZE)
+            if not data:
+                break
+            writer.write(data)
+            await writer.drain()
+    except Exception:
+        pass
+    finally:
+        try:
+            writer.close()
+        except Exception:
+            pass
+
+
+async def handle(client_reader: asyncio.StreamReader, client_writer: asyncio.StreamWriter) -> None:
+    try:
+        buf = b""
+        while b"\r\n\r\n" not in buf and len(buf) < HEADER_LIMIT:
+            chunk = await client_reader.read(4096)
+            if not chunk:
+                return
+            buf += chunk
+        if b"\r\n\r\n" not in buf:
+            return
+        head, rest = buf.split(b"\r\n\r\n", 1)
+        lines = head.split(b"\r\n")
+        try:
+            first = lines[0].decode("latin-1")
+            method, path, version = first.split(" ", 2)
+        except Exception:
+            return
+        raw_headers = []
+        for raw in lines[1:]:
+            text = raw.decode("latin-1")
+            if ":" in text:
+                raw_headers.append(text)
+
+        prefix = None
+        upstream = (CHIEF_HOST, CHIEF_PORT)
+        path_only = path.split("?", 1)[0]
+        for candidate, target in PREFIXES.items():
+            if path_only == candidate or path_only.startswith(candidate + "/"):
+                prefix = candidate
+                upstream = target
+                break
+
+        # Local request-path visibility for debugging which API surface a client uses.
+        # Never log query strings: WebSocket dials carry one-use tokens/tickets there.
+        print(f"web-router: {method} {path_only} -> {prefix or '/'}", file=sys.stderr, flush=True)
+        if prefix is not None:
+            bare, sep, query = path.partition("?")
+            new_path = bare[len(prefix):] or "/"
+            if not new_path.startswith("/"):
+                new_path = "/" + new_path
+            path = new_path + (sep + query if sep else "")
+            raw_headers = [h for h in raw_headers if not h.lower().startswith("x-forwarded-prefix:")]
+            raw_headers.append(f"X-Forwarded-Prefix: {prefix}")
+
+        is_upgrade = any(
+            h.lower().startswith("upgrade:") and "websocket" in h.lower()
+            for h in raw_headers
+        )
+        out_headers = []
+        for h in raw_headers:
+            lname = h.split(":", 1)[0].strip().lower()
+            if lname in {"connection", "upgrade", "keep-alive", "proxy-connection"}:
+                continue
+            out_headers.append(h)
+        if is_upgrade:
+            out_headers.append("Connection: Upgrade")
+            out_headers.append("Upgrade: websocket")
+        else:
+            out_headers.append("Connection: close")
+
+        request_bytes = f"{method} {path} {version}\r\n".encode("latin-1")
+        request_bytes += "\r\n".join(out_headers).encode("latin-1") + b"\r\n\r\n"
+
+        try:
+            up_reader, up_writer = await asyncio.open_connection(*upstream)
+        except Exception:
+            client_writer.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            await client_writer.drain()
+            return
+
+        up_writer.write(request_bytes)
+        if rest:
+            up_writer.write(rest)
+        await up_writer.drain()
+
+        if is_upgrade:
+            up_task = asyncio.create_task(_pipe(up_reader, client_writer))
+            client_task = asyncio.create_task(_pipe(client_reader, up_writer))
+            done, pending = await asyncio.wait({up_task, client_task}, return_when=asyncio.FIRST_COMPLETED)
+            for task in pending:
+                task.cancel()
+            for task in pending:
+                try:
+                    await task
+                except Exception:
+                    pass
+        else:
+            try:
+                while True:
+                    data = await up_reader.read(BUFSIZE)
+                    if not data:
+                        break
+                    client_writer.write(data)
+                    await client_writer.drain()
+            finally:
+                try:
+                    up_writer.close()
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    finally:
+        try:
+            client_writer.close()
+        except Exception:
+            pass
+
+
+async def main() -> None:
+    server = await asyncio.start_server(handle, LISTEN_HOST, LISTEN_PORT)
+    print(f"agent-cluster-web-router listening on {LISTEN_HOST}:{LISTEN_PORT}", flush=True)
+    async with server:
+        await server.serve_forever()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        sys.exit(0)

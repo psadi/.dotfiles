@@ -21,7 +21,9 @@ source of truth; the flat files in `k8s/` are mirrors for reference.
 
 Each worker is a full Hermes gateway, not just a task wrapper:
 
-- Webapp listener on `:9120` (in-cluster only; token auth via `HERMES_DASHBOARD_SESSION_TOKEN`).
+- Webapp listener on `:9120` (in-cluster bind; session-token auth via `HERMES_DASHBOARD_SESSION_TOKEN`,
+  plus basic auth over the tailnet path for direct Mobile/Webapp use). Public URL is
+  `https://tinkerpad.taildfe236.ts.net/<role>` behind the host path router.
 - API server on `127.0.0.1:8642` (loopback only), used by the controller sidecar and RoomLink TLS proxy.
 - `worker-http` sidecar (`src/worker-sidecar.py`):
   - `:8080` `/health` + `/run` — controller dispatch path; calls the pod's local API server.
@@ -30,8 +32,14 @@ Each worker is a full Hermes gateway, not just a task wrapper:
 - Profile metadata (`profile.yaml`) gives each worker a title/description:
   display names **Manager**, **Planner**, **Researcher**.
 - Chief's shared connection registry (webapp `gateway-connections.json`) has remote entries for
-  `manager`, `planner`, `researcher` (`authMode: token`, URL `http://<role>.agents.svc.cluster.local:9120`).
-  The Webapp/Mobile app reads this registry and relays agent chat/group calls to the owning pod.
+  `manager`, `planner`, `researcher` (`authMode: token`) with phone-reachable URLs
+  `https://tinkerpad.taildfe236.ts.net/<role>`.
+- Host `agent-cluster-web-router.service` listens on `127.0.0.1:9120` (behind Tailscale Serve) and
+  routes `/manager`, `/planner`, `/researcher` to host port-forwards of the worker Webapps
+  (`worker-web-forward-*.service` on 9131-9133), adding `X-Forwarded-Prefix` and stripping the
+  prefix; root `/` goes to Chief via `chief-web-forward.service` on 9121. Workers also carry the
+  same dashboard basic-auth username/password hash as Chief so the Mobile app can add them as
+  self-hosted machines directly.
 - Group chats owned by a gateway dispatch remote members over RoomLink HTTPS (`:8443`), so each
   member's turn runs in its own pod with its own config, secrets, tools and PVC. Workers keep
   `approvals.mode: manual` (required for remote room execution).
