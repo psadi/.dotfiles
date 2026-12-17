@@ -21,6 +21,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -111,6 +112,55 @@ def request_approval(actor: str, action: str, detail: str, fingerprint: str) -> 
     )
     with urllib.request.urlopen(req, timeout=12) as resp:
         return json.loads(resp.read().decode("utf-8"))
+
+
+def get_approval(approval_id: int) -> dict | None:
+    req = urllib.request.Request(
+        f"{CONTROLLER}/approvals/{int(approval_id)}",
+        method="GET",
+        headers={"X-Agent-Token": read_token()},
+    )
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        return (json.loads(resp.read().decode("utf-8")) or {}).get("approval")
+
+
+def wait_for_approval(answer: dict, actor: str, action: str, detail: str, fingerprint: str) -> dict:
+    """Wait for the interactive app Allow/Deny card (or chat yes/no) to resolve a pending request."""
+    aid = answer.get("id")
+    if not aid:
+        return answer
+    try:
+        wait_s = max(0, int(os.environ.get("APPROVAL_WAIT_SECONDS", "180")))
+    except ValueError:
+        wait_s = 180
+    if wait_s <= 0:
+        return answer
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        time.sleep(1.5)
+        try:
+            row = get_approval(aid)
+        except Exception:
+            continue
+        if not row:
+            continue
+        status = row.get("status")
+        if status == "denied":
+            return {**answer, "status": "denied"}
+        if status == "approved":
+            # Consume the one-time approval through the normal request endpoint.
+            try:
+                again = request_approval(actor, action, detail, fingerprint)
+            except Exception:
+                continue
+            if again.get("allowed"):
+                return again
+            if again.get("status") == "denied":
+                return again
+        if status == "pending":
+            continue
+        return {**answer, "status": status}
+    return {**answer, "status": "pending", "timed_out": True}
 
 
 def block(message: str) -> None:
@@ -219,6 +269,8 @@ def manager_check(calls: list[dict]) -> None:
     fp = digest([{"name": r["name"], "arguments": r["arguments"]} for r in risky])
     try:
         answer = request_approval("manager", f"composio_write:{labels}"[:200], detail, fp)
+        if not answer.get("allowed") and answer.get("status", "pending") == "pending":
+            answer = wait_for_approval(answer, "manager", f"composio_write:{labels}"[:200], detail, fp)
     except Exception as exc:
         block(f"APPROVAL_SERVICE_UNAVAILABLE: {exc}. Action blocked; no external write was executed.")
     aid = answer.get("id")
@@ -227,11 +279,24 @@ def manager_check(calls: list[dict]) -> None:
     status = answer.get("status", "pending")
     if status == "denied":
         block(f"APPROVAL_DENIED #{aid}: the human denied this {labels} action. Do not execute it.")
+    if answer.get("timed_out"):
+        block(
+            f"APPROVAL_REQUIRED #{aid}: timed out waiting for the human to tap Allow/Deny in the app "
+            f"or reply yes/no in chat. Do not retry the exact tool call until they decide."
+        )
     block(
         f"APPROVAL_REQUIRED #{aid}: this external action ({labels}) needs explicit human approval. "
-        f"Do not retry the exact tool call until the human approves approval #{aid} "
-        f"(they can run: agentctl approve {aid}). Tell the user the approval id and the proposed action."
+        f"Do not retry the exact tool call until the human approves approval #{aid} in the app "
+        f"(Allow/Deny card) or replies yes/no in chat."
     )
+
+
+def canonical_command(command: str) -> str:
+    """Normalize a wrapped shell command so equivalent retries share one approval fingerprint."""
+    text = command.strip()
+    text = re.sub(r"^cd\s+[^&;]+\s*&&\s*", "", text)
+    text = re.sub(r"\s*2>&1\s*$", "", text)
+    return text.strip()
 
 
 def coder_check(calls: list[dict]) -> None:
@@ -241,15 +306,18 @@ def coder_check(calls: list[dict]) -> None:
         args = call.get("arguments") or {}
         if name in ("terminal", "shell", "run_command"):
             command = str(args.get("command") or args.get("cmd") or "")
-            if any(p.search(command) for p in GITHUB_WRITE_PATTERNS):
-                risky.append({"name": name, "arguments": args, "command": command})
+            canonical = canonical_command(command)
+            if any(p.search(command) or p.search(canonical) for p in GITHUB_WRITE_PATTERNS):
+                risky.append({"name": name, "arguments": args, "command": command, "canonical": canonical})
     if not risky:
         allow()
     commands = "\n".join(r["command"] for r in risky)[:1500]
-    fp = digest([{"name": r["name"], "command": r["command"]} for r in risky])
-    label = "github:" + re.sub(r"\s+", " ", risky[0]["command"])[:140]
+    fp = digest([{"name": r["name"], "command": r["canonical"]} for r in risky])
+    label = "github:" + re.sub(r"\s+", " ", risky[0]["canonical"])[:140]
     try:
         answer = request_approval("coder", label[:200], commands, fp)
+        if not answer.get("allowed") and answer.get("status", "pending") == "pending":
+            answer = wait_for_approval(answer, "coder", label[:200], commands, fp)
     except Exception as exc:
         block(f"APPROVAL_SERVICE_UNAVAILABLE: {exc}. Action blocked; no GitHub write was executed.")
     aid = answer.get("id")
@@ -258,10 +326,16 @@ def coder_check(calls: list[dict]) -> None:
     status = answer.get("status", "pending")
     if status == "denied":
         block(f"APPROVAL_DENIED #{aid}: the human denied this GitHub write. Do not execute it.")
+    if answer.get("timed_out"):
+        block(
+            f"APPROVAL_REQUIRED #{aid}: timed out waiting for the human to tap Allow/Deny in the app "
+            f"or reply yes/no in chat. Do not retry the exact command until they decide. "
+            f"Proposed command: {risky[0]['command'][:300]}"
+        )
     block(
         f"APPROVAL_REQUIRED #{aid}: GitHub push/create-repo action needs explicit human approval. "
-        f"Do not retry the exact command until the human approves approval #{aid} "
-        f"(they can run: agentctl approve {aid}). Proposed command: {risky[0]['command'][:300]}"
+        f"Do not retry the exact command until the human approves approval #{aid} in the app "
+        f"(Allow/Deny card) or replies yes/no in chat. Proposed command: {risky[0]['command'][:300]}"
     )
 
 

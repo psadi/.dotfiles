@@ -87,6 +87,14 @@ NetworkPolicy ingress is restricted to:
   results (e.g. GitHub Actions job logs) are saved to Composio's remote sandbox; Manager has no
   sandbox reader, so it reports the metadata/preview and delegates full log extraction to Coder
   (which uses `gh api .../actions/jobs/<job_id>/logs` in its own pod).
+- **Interactive approvals in the app:** manager/coder hooks wait (up to
+  `APPROVAL_WAIT_SECONDS`, default 180s; hook config timeout 220s) for decisions instead of
+  immediately ending the turn. Chief's `manager-overseer` plugin exposes pending controller
+  approvals as native room approval cards (`Allow once` / `Deny`) in `driver_status.pending_actions`,
+  mapping clicks on `groups.approve` to the controller approve/deny endpoints (the controller token
+  is readable at `/opt/data/plugin-data/manager-overseer/controller.token`). Clicking Allow on an
+  idle-room approval also starts a Coder turn to retry the gated command. Short chat replies
+  (`yes`/`no`, `approve #9`/`deny #9`) work as a fallback; `agentctl` remains an outside-chat fallback.
 - Coder's Chief bridge profile sets `model.streaming: false` for the worker API call, so the
   worker's API server enters Hermes `unattended_mode: deny` and blocks flagged terminal commands
   immediately instead of trying to send an approval prompt that no client can answer (which would

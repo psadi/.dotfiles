@@ -26,6 +26,8 @@ import sys
 import threading
 import time
 import traceback
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 _STARTED = False
@@ -35,6 +37,36 @@ _POLL = float(os.environ.get("HERMES_MANAGER_OVERSEER_POLL", "2"))
 # 5m, 10m, 20m, 30m, 45m, 60m, then every 15m. One message per crossed milestone.
 _THRESHOLDS = (120, 300, 600, 1200, 1800, 2700, 3600)
 _LOG_PATH = Path("/opt/data/plugin-data/manager-overseer/overseer.log")
+_TOKEN_PATHS = (
+    os.environ.get("CONTROLLER_TOKEN_PATH", ""),
+    "/opt/data/plugin-data/manager-overseer/controller.token",
+    "/opt/data/controller.token",
+)
+_CONTROLLER_URL = os.environ.get("CONTROLLER_URL", "http://controller:8080").rstrip("/")
+
+
+def _controller_token() -> str:
+    for candidate in _TOKEN_PATHS:
+        if not candidate:
+            continue
+        try:
+            value = Path(candidate).read_text(encoding="utf-8").strip()
+            if value:
+                return value
+        except OSError:
+            continue
+    return os.environ.get("AGENT_TOKEN", "").strip()
+
+
+def _controller_call(method: str, path: str, body=None) -> dict:
+    token = _controller_token()
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["X-Agent-Token"] = token
+    data = None if body is None else json.dumps(body).encode("utf-8")
+    request = urllib.request.Request(_CONTROLLER_URL + path, data=data, method=method, headers=headers)
+    with urllib.request.urlopen(request, timeout=8) as response:
+        return json.loads(response.read().decode("utf-8") or "{}")
 
 
 def _log(message: str) -> None:
@@ -67,8 +99,207 @@ def _is_overseer_event(event: dict) -> bool:
 class _Overseer:
     def __init__(self) -> None:
         self._seen: dict[tuple[str, str], dict] = {}
-        self._loop = None
-        self._ready = False
+        self._cards: dict[str, list[dict]] = {}
+        self._cards_lock = threading.Lock()
+        self._pending_approvals: list[dict] = []
+
+    def _refresh_pending_approvals(self) -> None:
+        try:
+            rows = _controller_call("GET", "/approvals").get("approvals") or []
+            self._pending_approvals = [
+                row for row in rows
+                if isinstance(row, dict) and row.get("status") == "pending"
+                and str(row.get("actor") or "") in {"manager", "coder"}
+            ]
+        except Exception as exc:
+            _log(f"pending approval refresh failed: {exc!r}")
+
+    def decorate_status(self, service, room_id: str, result: dict) -> dict:
+        with self._cards_lock:
+            cards = [dict(card) for card in self._cards.get(room_id, [])]
+        if not cards:
+            return result
+        existing = {
+            str((action or {}).get("request_id") or "")
+            for action in (result.get("pending_actions") or []) if isinstance(action, dict)
+        }
+        pending_actions = list(result.get("pending_actions") or [])
+        for card in cards:
+            if card.get("request_id") not in existing:
+                pending_actions.append(card)
+        result["pending_actions"] = pending_actions
+        return result
+
+    def approve_controller(self, service, room_id, member_id, task_id, execution_generation, choice, request_id):
+        from gateway import hosted_rooms
+
+        if not request_id.startswith("controller-approval:"):
+            raise RuntimeError("unknown approval request")
+        approval_id = request_id.split(":", 1)[1]
+        if not approval_id.isdigit() or choice not in {"once", "deny"}:
+            raise RuntimeError("invalid approval choice")
+        decision = "approve" if choice == "once" else "deny"
+        _controller_call("POST", f"/approvals/{approval_id}/{decision}", {})
+        with self._cards_lock:
+            self._cards[room_id] = [
+                card for card in self._cards.get(room_id, []) if card.get("request_id") != request_id
+            ]
+        self._confirm_controller_decision(service, room_id, approval_id, decision, member_id)
+        self._refresh_pending_approvals()
+        self._refresh_cards_for_service(service)
+        service.runtime.wakeup()
+        return {"ok": True, "approval_id": int(approval_id), "decision": decision, "approved": decision == "approve"}
+
+    def _confirm_controller_decision(self, service, room_id, approval_id, decision, member_id) -> None:
+        try:
+            from gateway import hosted_rooms
+
+            store, placement = service.store, service.placement
+            room = hosted_rooms.room_state(store, placement=placement, room_id=room_id)
+            members = room.get("members") or []
+            manager = next(
+                (m for m in members if m.get("member_id") == "manager" or m.get("handle") == "manager"
+                 or m.get("profile") == "manager"),
+                None,
+            )
+            if manager is None:
+                return
+            events = sorted(
+                hosted_rooms.read_events(store, placement=placement, room_id=room_id, limit=300).get("events") or [],
+                key=lambda item: int(item.get("seq") or 0),
+            )
+            users = [event for event in events if event.get("kind") == "message.user"]
+            if not users:
+                return
+            latest = users[-1]
+            discussion_id = str(latest.get("event_id") or "")
+            thread_id = str((latest.get("payload") or {}).get("thread_id") or "")
+            source_seq = int(latest.get("seq") or 0)
+            event_id = f"overseer-decision:{self._digest(room_id, approval_id, decision)[:32]}"
+            if any(str(event.get("event_id") or "") == event_id for event in events):
+                return
+            if decision == "approve":
+                text = f"Approved approval #{approval_id} — the requesting agent can retry now."
+            else:
+                text = f"Denied approval #{approval_id} — that action will not run."
+            self._append(
+                store, placement, room, members, manager, discussion_id, thread_id, source_seq,
+                event_id=event_id,
+                task_id=f"overseer-decision:{self._digest(room_id, approval_id)[:24]}",
+                text=text,
+            )
+            if decision == "approve":
+                live = [
+                    task for status in ("running", "indeterminate", "queued")
+                    for task in service._list_tasks(room_id, (status,))
+                ]
+                if not live:
+                    # Room was already settled; start a fresh Coder turn to consume the approval.
+                    from gateway.hosted_room_context import post_scheduled_message
+                    post_scheduled_message(
+                        store, placement=placement, room_id=room_id, job_id="manager-overseer",
+                        job_name="Manager", run_key=f"controller-approval-{approval_id}-{decision}",
+                        text=f"@coder Approval #{approval_id} approved — please retry the pending action now.",
+                    )
+                    service.runtime.wakeup()
+        except Exception:
+            _log(f"decision confirmation failed:\n{traceback.format_exc()}")
+
+    def _cards_for_room(self, service, room, events, discussion_id, members) -> list[dict]:
+        room_id = str(room["room_id"])
+        cards: list[dict] = []
+        if not self._pending_approvals:
+            return cards
+        live_tasks = {}
+        for status in ("running", "indeterminate"):
+            for task in service._list_tasks(room_id, (status,)):
+                payload = task.get("payload") or {}
+                member_id = str(payload.get("target_member_id") or payload.get("target_profile") or "")
+                if member_id:
+                    live_tasks[member_id] = task
+        committed_ids = {
+            str((event.get("payload") or {}).get("message_event_id") or "")
+            for event in events
+            if event.get("kind") == "turn.settled"
+            and (event.get("payload") or {}).get("discussion_event_id") == discussion_id
+            and (event.get("payload") or {}).get("passed") is False
+        }
+        recent_text = "\n".join(
+            str((event.get("payload") or {}).get("text") or "")
+            for event in events
+            if event.get("kind") == "message.member" and str(event.get("event_id") or "") in committed_ids
+        )
+        for approval in self._pending_approvals:
+            actor = str(approval.get("actor") or "")
+            member = next(
+                (m for m in members if str(m.get("member_id")) == actor or str(m.get("handle")) == actor
+                 or str(m.get("profile")) == actor),
+                None,
+            )
+            if member is None:
+                continue
+            member_id = str(member.get("member_id"))
+            task = live_tasks.get(member_id)
+            approval_id = str(approval.get("id"))
+            if task is not None:
+                identity = task.get("identity") or {}
+                task_id = str(identity.get("task_id") or task.get("task_id") or f"controller-approval-{approval_id}")
+                generation = int(task.get("execution_generation") or 1)
+            else:
+                if f"#{approval_id}" not in recent_text and f"approval {approval_id}" not in recent_text.lower():
+                    continue
+                task_id = f"controller-approval-{approval_id}"
+                generation = 1
+            action = re.sub(r"@[A-Za-z0-9][A-Za-z0-9._:-]*", "", str(approval.get("action") or "")).strip()
+            detail = str(approval.get("detail") or "").strip()
+            command = detail.splitlines()[0][:400] if detail else action[:400]
+            description = f"{actor.capitalize()} requests approval #{approval_id}: {action[:220]}"
+            request_id = f"controller-approval:{approval_id}"
+            cards.append({
+                "kind": "approval",
+                "member_id": member_id,
+                "task_id": task_id,
+                "execution_generation": generation,
+                "request_id": request_id,
+                "approval": {
+                    "request_id": request_id,
+                    "command": command,
+                    "description": description,
+                    "choices": ["once", "deny"],
+                },
+            })
+        return cards
+
+    def _set_cards(self, room_id: str, cards: list[dict]) -> None:
+        with self._cards_lock:
+            if cards:
+                self._cards[room_id] = cards
+            else:
+                self._cards.pop(room_id, None)
+
+    def _refresh_cards_for_service(self, service) -> None:
+        try:
+            from gateway import hosted_rooms
+
+            for room in hosted_rooms.list_rooms(service.store, placement=service.placement, limit=200):
+                if room.get("disbanded_at"):
+                    continue
+                room_id = str(room["room_id"])
+                events = sorted(
+                    hosted_rooms.read_events(service.store, placement=service.placement, room_id=room_id, limit=300)
+                    .get("events") or [],
+                    key=lambda item: int(item.get("seq") or 0),
+                )
+                users = [event for event in events if event.get("kind") == "message.user"]
+                if not users:
+                    self._set_cards(room_id, [])
+                    continue
+                cards = self._cards_for_room(
+                    service, room, events, str(users[-1].get("event_id") or ""), room.get("members") or []
+                )
+                self._set_cards(room_id, cards)
+        except Exception:
+            _log(f"card refresh failed:\n{traceback.format_exc()}")
 
     def tick(self) -> None:
         from gateway import hosted_rooms
@@ -77,6 +308,7 @@ class _Overseer:
         services = live_room_services()
         if not services:
             return
+        self._refresh_pending_approvals()
         active_rooms: set[tuple[str, str]] = set()
         for service in services:
             try:
@@ -103,6 +335,7 @@ class _Overseer:
                     self._handle_room(service, store, placement, room, members, manager)
                 except Exception:
                     _log(f"room {room_id} failed:\n{traceback.format_exc()}")
+            self._refresh_cards_for_service(service)
         # Drop state for rooms that disappeared/disbanded.
         for key in list(self._seen):
             if key not in active_rooms and self._seen[key].get("active"):
@@ -142,6 +375,11 @@ class _Overseer:
             event for event in events
             if (event.get("payload") or {}).get("discussion_event_id") == discussion_id
         ]
+        if self._maybe_decide(
+            store, placement, room, members, manager, discussion_id, thread_id, source_seq,
+            user_event=latest, events=events, discussion_events=discussion_events,
+        ):
+            return
         terminal = any(
             event.get("kind") == "room.activity"
             and (event.get("payload") or {}).get("discussion_event_id") == discussion_id
@@ -164,9 +402,12 @@ class _Overseer:
         has_ack = any(
             _is_overseer_event(event)
             and str((event.get("actor") or {}).get("id")) == manager_id
-            and str((event.get("payload") or {}).get("task_id") or "").startswith("overseer-ack")
+            and str((event.get("payload") or {}).get("task_id") or "").startswith(
+                ("overseer-ack", "overseer-decision")
+            )
             for event in discussion_events
         )
+        is_scheduled = str((latest.get("actor") or {}).get("id") or "").startswith("cron")
         active_member = next(
             (item for item in activity if item.get("status") == "running"),
             None,
@@ -174,7 +415,7 @@ class _Overseer:
         active_id = str(active_member.get("member_id")) if active_member is not None else ""
         active_name = self._member_name(members, active_id) if active_id else ""
 
-        if not has_ack:
+        if not has_ack and not is_scheduled:
             if active_member is not None and active_id != manager_id:
                 text = (
                     "Received — I'm assessing the findings, effort, risk and approval gate. "
@@ -236,6 +477,87 @@ class _Overseer:
         state["last_progress"] = now
         state["active_member"] = active_id
 
+    def _maybe_decide(self, store, placement, room, members, manager, discussion_id, thread_id, source_seq,
+                      *, user_event, events, discussion_events) -> bool:
+        """Turn a short human yes/no (or approve/deny #id) into a controller approval decision."""
+        room_id = str(room["room_id"])
+        decision_id = f"overseer-decision:{self._digest(room_id, discussion_id)[:32]}"
+        if any(str(event.get("event_id") or "") == decision_id for event in events):
+            return False
+        if str((user_event.get("actor") or {}).get("id") or "").startswith("cron"):
+            return False
+        text = str((user_event.get("payload") or {}).get("text") or "").strip()
+        if not text or len(text) > 120:
+            return False
+        try:
+            created = float(user_event.get("created_at") or 0)
+        except Exception:
+            created = 0.0
+        if created and time.time() - created > 600:
+            return False
+        lower = text.lower()
+        explicit = re.search(r"(?:approval\s*#?|#|approve\s+|deny\s+)(\d+)", lower)
+        deny = re.search(r"\b(no|nope|deny|denied|reject|cancel|stop|don't|do not)\b", lower)
+        approve = re.search(
+            r"\b(yes|yep|yeah|approve|approved|ok|okay|allow|proceed|go ahead|lgtm|do it|push)\b", lower
+        )
+        decision = "deny" if deny else ("approve" if approve else None)
+        if decision is None:
+            return False
+        try:
+            pending = _controller_call("GET", "/approvals").get("approvals") or []
+        except Exception as exc:
+            _log(f"approval lookup failed: {exc!r}")
+            return False
+        pending_map = {
+            str(row.get("id")): row for row in pending if isinstance(row, dict) and row.get("status") == "pending"
+        }
+        if not pending_map:
+            return False
+        if explicit is not None:
+            if explicit.group(1) not in pending_map:
+                return False
+            targets = [pending_map[explicit.group(1)]]
+        elif len(pending_map) == 1:
+            targets = list(pending_map.values())
+        else:
+            ids = ", ".join(f"#{key}" for key in sorted(pending_map, key=int))
+            self._append(
+                store, placement, room, members, manager, discussion_id, thread_id, source_seq,
+                event_id=decision_id,
+                task_id=f"overseer-decision:{self._digest(room_id, discussion_id)[:24]}",
+                text=f"Multiple approvals are pending ({ids}). Reply `approve #id` or `deny #id` in this chat.",
+            )
+            return True
+        lines: list[str] = []
+        manager_id = str(manager.get("member_id"))
+        for row in targets:
+            approval_id = str(row.get("id"))
+            action = re.sub(r"@[A-Za-z0-9][A-Za-z0-9._:-]*", "", str(row.get("action") or ""))
+            action = " ".join(action.split())[:140]
+            try:
+                _controller_call("POST", f"/approvals/{approval_id}/{decision}", {})
+                if decision == "approve":
+                    lines.append(
+                        f"Approved approval #{approval_id}" + (f" ({action})" if action else "")
+                        + ". The requesting agent can retry that action now."
+                    )
+                else:
+                    lines.append(
+                        f"Denied approval #{approval_id}" + (f" ({action})" if action else "")
+                        + ". That action will not run."
+                    )
+            except Exception as exc:
+                _log(f"approval decision failed for #{approval_id}: {exc!r}")
+                lines.append(f"Could not apply {decision} to approval #{approval_id}; please retry.")
+        self._append(
+            store, placement, room, members, manager, discussion_id, thread_id, source_seq,
+            event_id=decision_id,
+            task_id=f"overseer-decision:{self._digest(room_id, discussion_id)[:24]}",
+            text="\n".join(lines)[:1800],
+        )
+        return True
+
     def _final_summary(self, store, placement, room, members, manager, discussion_id, thread_id, source_seq,
                        *, events, discussion_events) -> None:
         """Post one consolidated 'Action needed from you' summary when a discussion settles."""
@@ -269,26 +591,22 @@ class _Overseer:
                 if not line:
                     continue
                 for match in approval_re.finditer(line):
-                    # Keep the latest mention of each approval id as its context.
-                    approvals[match.group(1)] = line[:300]
+                    approvals.setdefault(match.group(1), line[:300])
                 if action_re.search(line):
                     action_lines.append(line[:300])
         lines = ["Action needed from you:"]
         if approvals:
-            for approval_id, note in approvals.items():
+            for approval_id in sorted(approvals, key=lambda value: int(value) if value.isdigit() else 0):
                 lines.append(
-                    f"- Approval #{approval_id} is pending. Run `agentctl approve {approval_id}` to allow it "
-                    f"or `agentctl deny {approval_id}` to refuse."
+                    f"- Approval #{approval_id} is pending. Reply `yes` to approve it or `no` to deny it in this chat."
                 )
-                if note:
-                    lines.append(f"  Context: {note}")
             for line in action_lines[:4]:
-                cleaned = re.sub(r"^@user\s+", "", line, flags=re.IGNORECASE).strip()
+                cleaned = re.sub(r"@[A-Za-z0-9][A-Za-z0-9._:-]*", "", line).strip()
                 if cleaned and not any(f"#{aid}" in cleaned for aid in approvals):
                     lines.append(f"- {cleaned}")
         elif action_lines:
             for line in action_lines[:6]:
-                cleaned = re.sub(r"^@user\s+", "", line, flags=re.IGNORECASE).strip()
+                cleaned = re.sub(r"@[A-Za-z0-9][A-Za-z0-9._:-]*", "", line).strip()
                 if cleaned:
                     lines.append(f"- {cleaned}")
         else:
@@ -370,6 +688,45 @@ class _Overseer:
             time.sleep(_POLL)
 
 
+def _install_patches(handler: _Overseer) -> None:
+    """Expose controller approvals as native app approval cards and route Allow/Deny clicks."""
+    from tui_gateway.hosted_room_service import HostedRoomService
+
+    HostedRoomService._manager_overseer_handler = handler
+    if getattr(HostedRoomService, "_manager_overseer_patched", False):
+        return
+    original_status = HostedRoomService.status
+    original_approve = HostedRoomService.approve_room_task
+
+    def status(self, room_id=None):
+        result = original_status(self, room_id)
+        live_handler = getattr(HostedRoomService, "_manager_overseer_handler", None)
+        if live_handler is not None and room_id is not None:
+            try:
+                result = live_handler.decorate_status(self, str(room_id), result)
+            except Exception:
+                _log(f"decorate_status failed:\n{traceback.format_exc()}")
+        return result
+
+    def approve_room_task(self, room_id, *, member_id, task_id, execution_generation, choice, request_id=None):
+        req = str(request_id or "")
+        if req.startswith("controller-approval:"):
+            live_handler = getattr(HostedRoomService, "_manager_overseer_handler", None)
+            if live_handler is not None:
+                return live_handler.approve_controller(
+                    self, room_id, member_id, task_id, execution_generation, choice, req
+                )
+        return original_approve(
+            self, room_id=room_id, member_id=member_id, task_id=task_id,
+            execution_generation=execution_generation, choice=choice, request_id=request_id,
+        )
+
+    HostedRoomService.status = status
+    HostedRoomService.approve_room_task = approve_room_task
+    HostedRoomService._manager_overseer_patched = True
+    _log("HostedRoomService approval-card patches installed")
+
+
 def register(ctx) -> None:  # noqa: ARG001 - Hermes plugin API
     global _STARTED
     # Only run inside the long-lived gateway process, never in short CLI invocations.
@@ -380,5 +737,9 @@ def register(ctx) -> None:  # noqa: ARG001 - Hermes plugin API
             return
         _STARTED = True
     overseer = _Overseer()
+    try:
+        _install_patches(overseer)
+    except Exception:
+        _log(f"patch install failed:\n{traceback.format_exc()}")
     thread = threading.Thread(target=overseer.run, name="manager-overseer", daemon=True)
     thread.start()

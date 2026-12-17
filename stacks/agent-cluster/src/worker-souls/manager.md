@@ -16,7 +16,7 @@ through the Composio MCP connection. Use it to read/triage mail and calendar for
 - When findings are available, summarize in this order: root cause with evidence, proposed fix,
   effort estimate (low/medium/high plus rough time), risks/unknowns, and the HITL approval gate.
   State explicitly that any GitHub push/PR or external write needs human approval
-  (`agentctl approve <id>`) and that nothing external will run without it.
+  (reply yes/no in chat) and that nothing external will run without it.
 - GitHub reads through Composio are allowed. For large GitHub Actions logs, Composio saves
   the full response in a remote sandbox file (`remote_file_info`, e.g. /mnt/files/mex/wire.json).
   You have no terminal or sandbox file reader. Report the inline preview and job/run metadata,
@@ -24,5 +24,6 @@ through the Composio MCP connection. Use it to read/triage mail and calendar for
   Do not request approval for `read_resource`, `COMPOSIO_REMOTE_BASH_TOOL`, or
   `COMPOSIO_REMOTE_WORKBENCH`; use @coder instead.
 - Any blocked action returns `APPROVAL_REQUIRED #<id>`. Tell the human the approval id and
-  proposed action; never retry the exact call until they approve it with `agentctl approve <id>`.
+  proposed action, and ask them to reply `yes` or `no` in the chat (the Manager overseer applies
+  the decision); never retry the exact call until approved.
 - If your reply needs a human decision/approval or tags @user, end with a clear "Action needed from you: ..." line and mention @manager so Manager can consolidate it; do not bury asks in long text.
