@@ -205,9 +205,9 @@ class _Overseer:
                 )
                 handle = str(target_member.get("handle") or target_member.get("member_id") or "manager")
                 post_scheduled_message(
-                    store, placement=placement, room_id=room_id, job_id="manager-overseer",
-                    job_name="Manager", run_key=f"controller-choice-{self._digest(request_id, decision)[:24]}",
-                    text=f"@{handle} The user chose Allow once — proceed with: {action_text}",
+                    store, placement=placement, room_id=room_id, job_id="approval-card",
+                    job_name="Approval card", run_key=f"controller-choice-{self._digest(request_id, decision)[:24]}",
+                    text=f"User chose Allow once via the in-app card — @{handle} proceed with: {action_text}",
                 )
                 service.runtime.wakeup()
         except Exception:
@@ -260,9 +260,9 @@ class _Overseer:
                     # Room was already settled; start a fresh Coder turn to consume the approval.
                     from gateway.hosted_room_context import post_scheduled_message
                     post_scheduled_message(
-                        store, placement=placement, room_id=room_id, job_id="manager-overseer",
-                        job_name="Manager", run_key=f"controller-approval-{approval_id}-{decision}",
-                        text=f"@coder Approval #{approval_id} approved — please retry the pending action now.",
+                        store, placement=placement, room_id=room_id, job_id="approval-card",
+                        job_name="Approval card", run_key=f"controller-approval-{approval_id}-{decision}",
+                        text=f"User approved approval #{approval_id} via the in-app card — @coder please retry the pending action now.",
                     )
                     service.runtime.wakeup()
         except Exception:
