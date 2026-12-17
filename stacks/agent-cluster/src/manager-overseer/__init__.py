@@ -101,6 +101,7 @@ class _Overseer:
     def __init__(self) -> None:
         self._seen: dict[tuple[str, str], dict] = {}
         self._cards: dict[str, list[dict]] = {}
+        self._choice_actions: dict[str, dict] = {}
         self._cards_lock = threading.Lock()
         self._pending_approvals: list[dict] = []
 
@@ -132,14 +133,24 @@ class _Overseer:
         return result
 
     def approve_controller(self, service, room_id, member_id, task_id, execution_generation, choice, request_id):
-        from gateway import hosted_rooms
-
+        if choice not in {"once", "deny"}:
+            raise RuntimeError("invalid approval choice")
+        decision = "approve" if choice == "once" else "deny"
+        if request_id.startswith("controller-choice:"):
+            meta = dict(self._choice_actions.get(request_id) or {})
+            with self._cards_lock:
+                self._cards[room_id] = [
+                    card for card in self._cards.get(room_id, []) if card.get("request_id") != request_id
+                ]
+            self._confirm_choice_decision(service, room_id, request_id, meta, decision)
+            self._refresh_cards_for_service(service)
+            service.runtime.wakeup()
+            return {"ok": True, "request_id": request_id, "decision": decision, "approved": decision == "approve"}
         if not request_id.startswith("controller-approval:"):
             raise RuntimeError("unknown approval request")
         approval_id = request_id.split(":", 1)[1]
-        if not approval_id.isdigit() or choice not in {"once", "deny"}:
+        if not approval_id.isdigit():
             raise RuntimeError("invalid approval choice")
-        decision = "approve" if choice == "once" else "deny"
         _controller_call("POST", f"/approvals/{approval_id}/{decision}", {})
         with self._cards_lock:
             self._cards[room_id] = [
@@ -150,6 +161,57 @@ class _Overseer:
         self._refresh_cards_for_service(service)
         service.runtime.wakeup()
         return {"ok": True, "approval_id": int(approval_id), "decision": decision, "approved": decision == "approve"}
+
+    def _confirm_choice_decision(self, service, room_id, request_id, meta, decision) -> None:
+        try:
+            from gateway import hosted_rooms
+            from gateway.hosted_room_context import post_scheduled_message
+
+            store, placement = service.store, service.placement
+            room = hosted_rooms.room_state(store, placement=placement, room_id=room_id)
+            members = room.get("members") or []
+            manager = next(
+                (m for m in members if m.get("member_id") == "manager" or m.get("handle") == "manager"
+                 or m.get("profile") == "manager"),
+                None,
+            )
+            if manager is None:
+                return
+            events = sorted(
+                hosted_rooms.read_events(store, placement=placement, room_id=room_id, limit=300).get("events") or [],
+                key=lambda item: int(item.get("seq") or 0),
+            )
+            users = [event for event in events if event.get("kind") == "message.user"]
+            if not users:
+                return
+            latest = users[-1]
+            discussion_id = str(latest.get("event_id") or "")
+            thread_id = str((latest.get("payload") or {}).get("thread_id") or "")
+            source_seq = int(latest.get("seq") or 0)
+            choice_label = "Approved" if decision == "approve" else "Declined"
+            action_text = str(meta.get("text") or "the requested action")[:220]
+            event_id = f"overseer-decision:{self._digest(room_id, request_id, decision)[:32]}"
+            if not any(str(event.get("event_id") or "") == event_id for event in events):
+                self._append(
+                    store, placement, room, members, manager, discussion_id, thread_id, source_seq,
+                    event_id=event_id,
+                    task_id=f"overseer-decision:{self._digest(room_id, request_id)[:24]}",
+                    text=f"{choice_label}: {action_text}",
+                )
+            if decision == "approve":
+                target_member = next(
+                    (m for m in members if str(m.get("member_id")) == str(meta.get("member_id") or "")),
+                    manager,
+                )
+                handle = str(target_member.get("handle") or target_member.get("member_id") or "manager")
+                post_scheduled_message(
+                    store, placement=placement, room_id=room_id, job_id="manager-overseer",
+                    job_name="Manager", run_key=f"controller-choice-{self._digest(request_id, decision)[:24]}",
+                    text=f"@{handle} The user chose Allow once — proceed with: {action_text}",
+                )
+                service.runtime.wakeup()
+        except Exception:
+            _log(f"choice confirmation failed:\n{traceback.format_exc()}")
 
     def _confirm_controller_decision(self, service, room_id, approval_id, decision, member_id) -> None:
         try:
@@ -286,6 +348,60 @@ class _Overseer:
                     "choices": ["once", "deny"],
                 },
             })
+        # Non-approval asks/confirmations (e.g. "Should I...?", "Say which you prefer") become
+        # interactive Allow once / Deny cards too, phrased as a concrete yes/no confirmation.
+        ask_re = re.compile(
+            r"(\?|@user\b|\baction needed\b|\bneeds your\b|\bsay which\b|\bwhich (?:option|do you)\b"
+            r"|\bplease (?:confirm|decide|choose|advise)\b|\bdo you want\b|\bshould i\b)",
+            re.IGNORECASE,
+        )
+        committed_messages = [
+            event for event in events
+            if event.get("kind") == "message.member" and str(event.get("event_id") or "") in committed_ids
+        ]
+        # Only the latest committed member reply can still be awaiting a decision; older lines
+        # were already answered/rolled into the next round.
+        if committed_messages and not cards:
+            event = committed_messages[-1]
+            event_actor = str((event.get("actor") or {}).get("id") or "")
+            seen_asks: set[str] = set()
+            for raw_line in str((event.get("payload") or {}).get("text") or "").splitlines():
+                line = " ".join(raw_line.split())
+                if not ask_re.search(line):
+                    continue
+                cleaned = re.sub(r"@[A-Za-z0-9][A-Za-z0-9._:-]*", "", line).strip()
+                if (
+                    len(cleaned) < 8
+                    or re.search(r"#\d+|\bapproval\b|\bagentctl\b", line, re.IGNORECASE)
+                ):
+                    continue
+                if cleaned in seen_asks or len(seen_asks) >= 2:
+                    continue
+                seen_asks.add(cleaned)
+                ask_member = next(
+                    (m for m in members if str(m.get("member_id")) == event_actor), None
+                ) or next(
+                    (m for m in members if str(m.get("member_id")) == "manager"), members[0]
+                )
+                ask_member_id = str(ask_member.get("member_id"))
+                choice_key = self._digest(room_id, discussion_id, cleaned)[:24]
+                request_id = f"controller-choice:{choice_key}"
+                self._choice_actions[request_id] = {
+                    "text": cleaned[:300], "member_id": ask_member_id, "room_id": room_id,
+                }
+                cards.append({
+                    "kind": "approval",
+                    "member_id": ask_member_id,
+                    "task_id": f"controller-choice-{choice_key[:16]}",
+                    "execution_generation": 1,
+                    "request_id": request_id,
+                    "approval": {
+                        "request_id": request_id,
+                        "command": "<confirmation> (Manager)",
+                        "description": cleaned[:300],
+                        "choices": ["once", "deny"],
+                    },
+                })
         return cards
 
     def _set_cards(self, room_id: str, cards: list[dict]) -> None:

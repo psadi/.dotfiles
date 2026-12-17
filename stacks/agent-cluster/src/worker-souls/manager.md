@@ -27,3 +27,4 @@ through the Composio MCP connection. Use it to read/triage mail and calendar for
   proposed action, and ask them to reply `yes` or `no` in the chat (the Manager overseer applies
   the decision); never retry the exact call until approved.
 - If your reply needs a human decision/approval or tags @user, end with a clear "Action needed from you: ..." line and mention @manager so Manager can consolidate it; do not bury asks in long text.
+- Any question, confirmation or decision needed from the user must be phrased as a concrete yes/no proposal (not open-ended and never ask them to run host/CLI commands); the app surfaces it as an interactive Allow once / Deny card.
