@@ -551,21 +551,11 @@ class _Overseer:
 
         if not has_ack and not is_scheduled:
             if active_member is not None and active_id != manager_id:
-                text = (
-                    "Received — I'm assessing the findings, effort, risk and approval gate. "
-                    f"{active_name} is investigating now; I'll report back with a concise summary and "
-                    "won't run any external changes without your approval."
-                )
+                text = f"On it — {active_name} is checking now. I'll share the outcome and anything that needs your OK."
             elif active_member is not None:
-                text = (
-                    "Received — I'm assessing the findings, effort, risk and approval gate now. "
-                    "I'll report back with a concise summary and won't run any external changes without your approval."
-                )
+                text = "On it — checking now. I'll share the outcome and anything that needs your OK."
             else:
-                text = (
-                    "Received — I'm overseeing this request and will report findings, effort and any approval gate. "
-                    "No external changes will run without your approval."
-                )
+                text = "On it — I'll share the outcome and anything that needs your OK."
             self._append(
                 store, placement, room, members, manager, discussion_id, thread_id, source_seq,
                 event_id=f"overseer-ack:{self._digest(room_id, discussion_id)[:32]}",
@@ -698,21 +688,15 @@ class _Overseer:
         lines = ["Action needed from you:"]
         if approvals:
             for approval_id in sorted(approvals, key=lambda value: int(value) if value.isdigit() else 0):
-                lines.append(
-                    f"- Approval #{approval_id} is pending. Reply `yes` to approve it or `no` to deny it in this chat."
-                )
-            for line in action_lines[:4]:
-                cleaned = re.sub(r"@[A-Za-z0-9][A-Za-z0-9._:-]*", "", line).strip()
-                if cleaned and not any(f"#{aid}" in cleaned for aid in approvals):
-                    lines.append(f"- {cleaned}")
+                lines.append(f"- Approval #{approval_id} — use the Allow once / Deny card above.")
         elif action_lines:
-            for line in action_lines[:6]:
+            for line in action_lines[:3]:
                 cleaned = re.sub(r"@[A-Za-z0-9][A-Za-z0-9._:-]*", "", line).strip()
                 if cleaned:
-                    lines.append(f"- {cleaned}")
+                    lines.append(f"- {cleaned[:220]}")
         else:
-            lines = ["Action needed from you: none right now. No external changes will run without your approval."]
-        text = "\n".join(lines)[:1800]
+            lines = ["Done — nothing needed from you right now."]
+        text = "\n".join(lines)[:900]
         self._append(
             store, placement, room, members, manager, discussion_id, thread_id, source_seq,
             event_id=final_id,
