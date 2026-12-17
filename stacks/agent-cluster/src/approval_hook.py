@@ -36,6 +36,17 @@ SAFE_COMPOSIO_TOOLS = frozenset({
     "COMPOSIO_SUBMIT_FEEDBACK",
 })
 
+# Tools that run arbitrary remote code or read Composio's sandbox files. Manager is
+# intentionally terminal-free; these are policy-denied (never approvable) and large
+# GitHub logs should be fetched by Coder instead.
+POLICY_DENIED_COMPOSIO = frozenset({
+    "COMPOSIO_REMOTE_BASH_TOOL",
+    "COMPOSIO_REMOTE_WORKBENCH",
+    "COMPOSIO_PROXY_EXECUTE",
+    "read_resource",
+    "list_resources",
+})
+
 # Read-only action slugs allowed without human approval. Anything else (including an
 # unrecognised slug, missing slug, or any write verb) requires approval.
 READ_SLUG_PREFIXES = (
@@ -191,6 +202,13 @@ def manager_check(calls: list[dict]) -> None:
         name = str(call.get("name") or "")
         if "composio" not in name.lower():
             continue
+        bare = name.split("mcp__composio__", 1)[-1] if "mcp__composio__" in name else name
+        if bare.strip() in POLICY_DENIED_COMPOSIO:
+            block(
+                f"BLOCKED_POLICY: Manager has no terminal or Composio sandbox-file reader ({bare.strip()}). "
+                "Do not use remote bash/workbench or read/list_resource for large results. "
+                "Report metadata/preview and ask @coder (Coder has gh + terminal) to fetch the full log."
+            )
         needs, label, summary = composio_decision(name, call.get("arguments") or {})
         if needs:
             risky.append({"name": name, "arguments": call.get("arguments") or {}, "label": label, "summary": summary})

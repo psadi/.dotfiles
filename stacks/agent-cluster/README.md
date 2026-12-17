@@ -53,6 +53,9 @@ Each worker is a full Hermes gateway, not just a task wrapper:
 - Group chats owned by a gateway dispatch remote members over RoomLink HTTPS (`:8443`), so each
   member's turn runs in its own pod with its own config, secrets, tools and PVC. Workers keep
   `approvals.mode: manual` (required for remote room execution).
+- Unused bundled channel plugins are disabled on Chief and workers (`platforms/whatsapp`,
+  `platforms/whatsapp_cloud`, `platforms/google_chat`, `qqbot`, `weixin`) so those entries do not
+  appear in the Channels UI; only Telegram + the Hermes Mobile connector are configured.
 
 NetworkPolicy ingress is restricted to:
 - chief, manager, coder → controller `:8080` (dispatch + approval requests)
@@ -67,7 +70,12 @@ NetworkPolicy ingress is restricted to:
 - Manager pod runs a fail-closed `pre_tool_call` hook on `tool_call|mcp__composio__.*`: read-only
   Composio action slugs (Gmail/Calendar/Drive/Notion/GitHub fetch/list/search/get/download/view/check)
   pass; anything else is blocked with `APPROVAL_REQUIRED #<id>` until approved (consumed once).
-  Remote bash/workbench tools are excluded from manager's Composio server config.
+  Remote bash/workbench tools are excluded from manager's Composio server config; the hook also
+  policy-blocks `COMPOSIO_REMOTE_BASH_TOOL`, `COMPOSIO_REMOTE_WORKBENCH`, `COMPOSIO_PROXY_EXECUTE`,
+  `read_resource`, and `list_resources` without creating an approval request. Large Composio
+  results (e.g. GitHub Actions job logs) are saved to Composio's remote sandbox; Manager has no
+  sandbox reader, so it reports the metadata/preview and delegates full log extraction to Coder
+  (which uses `gh api .../actions/jobs/<job_id>/logs` in its own pod).
 - Coder's Chief bridge profile sets `model.streaming: false` for the worker API call, so the
   worker's API server enters Hermes `unattended_mode: deny` and blocks flagged terminal commands
   immediately instead of trying to send an approval prompt that no client can answer (which would
@@ -139,6 +147,27 @@ and sidecar.
 The bridge profiles live on Chief's PVC and are not in Git. Each has `config.yaml`, `.env`
 (`<ROLE>_WORKER_API_KEY` + outer `API_SERVER_KEY`), `SOUL.md`, and `profile.yaml` (display/bot title);
 Chief's `config.yaml` has `gateway.multiplex_profiles: true`.
+
+## Troubleshooting
+
+- **Worker shows `HTTP 409: unknown_execution` after a restart** — a turn was interrupted while the
+  worker pod restarted, so Hermes paused that session's queue. Clear stale queued retries and
+  acknowledge the lost turn through the worker's own gateway RPC:
+
+  ```bash
+  ~/.dotfiles/stacks/agent-cluster/src/agent-cluster-unstick-session coder \
+    "<session-id-or-title>"
+  ```
+
+  This cancels queued admissions first (avoiding replay of old retries), then calls
+  `prompt.resolve_unknown` for the unknown admission. Retry the message after it reports no
+  remaining pending admissions. Never delete a session with an unknown admission (the DELETE
+  endpoint refuses with 500) until it is resolved.
+- **Manager can't read a big GitHub Actions log** — Composio saves large responses to a remote
+  sandbox file (`remote_file_info`) and Manager intentionally has no terminal/read_resource access.
+  Let Manager report the job/run metadata and @mention Coder; Coder runs
+  `gh api repos/<owner>/<repo>/actions/jobs/<job_id>/logs` in its pod (`gh run view --log-failed`
+  can return empty on this gh version).
 
 ## Cleanup / legacy
 
