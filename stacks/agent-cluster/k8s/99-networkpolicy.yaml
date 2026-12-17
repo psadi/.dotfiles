@@ -22,7 +22,6 @@ spec:
         - podSelector: {matchLabels: {app: chief}}
         - podSelector: {matchLabels: {app: manager}}
         - podSelector: {matchLabels: {app: coder}}
-        - podSelector: {matchLabels: {app: sentinel}}
       ports: [{protocol: TCP, port: 8080}]
 ---
 apiVersion: networking.k8s.io/v1

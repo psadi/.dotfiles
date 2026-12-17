@@ -17,7 +17,6 @@ source of truth; the flat files in `k8s/` are mirrors for reference.
   terminal/file/skills/todo/web toolsets limited to `/workspace` (`HERMES_WRITE_SAFE_ROOT=/workspace:/opt/data`
   so `write_file`/`patch` can edit repos as well as scratch); GitHub push/create/API mutations
   hard-gated by approval hook. Service exposes `:8080`, `:9120`, `:8443`.
-- `sentinel` — watches controller audit and reports dispatch bursts to approvals.
 - Host `magnitude.service` — Qwen3.5 4B Q4_K_M on the Radeon Vulkan iGPU, exposed to k3s at
   `magnitude.agents.svc.cluster.local:10100` (host `172.17.0.1`, stable Docker bridge).
   `magnitude-fallback-watch.service` auto-switches chief between OpenCode Go and local Magnitude.

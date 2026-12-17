@@ -15,12 +15,3 @@ metadata:
 data:
   server.py: |-
 {{ .Files.Get "files/controller-server.py" | indent 4 }}
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: sentinel-script
-  namespace: agents
-data:
-  sentinel.py: |-
-{{ .Files.Get "files/sentinel.py" | indent 4 }}
