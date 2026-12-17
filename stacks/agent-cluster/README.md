@@ -65,9 +65,13 @@ NetworkPolicy ingress is restricted to:
 - Controller approvals API (`/approvals`, `/approvals/request`, `/approvals/<id>/approve|deny`) stores
   fingerprinted, one-time approvals; `agentctl approvals|approve <id>|deny <id>` is the human UI.
 - Manager pod runs a fail-closed `pre_tool_call` hook on `tool_call|mcp__composio__.*`: read-only
-  Composio action slugs (Gmail/Calendar/Drive/Notion fetch/list/search/get) pass; anything else is
-  blocked with `APPROVAL_REQUIRED #<id>` until approved (consumed once). Remote bash/workbench tools
-  are excluded from manager's Composio server config.
+  Composio action slugs (Gmail/Calendar/Drive/Notion/GitHub fetch/list/search/get/download/view/check)
+  pass; anything else is blocked with `APPROVAL_REQUIRED #<id>` until approved (consumed once).
+  Remote bash/workbench tools are excluded from manager's Composio server config.
+- Coder's Chief bridge profile sets `model.streaming: false` for the worker API call, so the
+  worker's API server enters Hermes `unattended_mode: deny` and blocks flagged terminal commands
+  immediately instead of trying to send an approval prompt that no client can answer (which would
+  otherwise hold the turn for the 300s timeout).
 - Coder pod runs a fail-closed `pre_tool_call` hook on terminal commands matching `git push`,
   `gh repo create/delete/edit`, `gh pr create/merge`, `gh release create`, `gh api` writes, or
   `git send-email`; same controller approval flow.

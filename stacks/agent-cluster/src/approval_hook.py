@@ -55,6 +55,15 @@ READ_SLUG_PREFIXES = (
     "NOTION_QUERY",
     "NOTION_GET",
     "NOTION_LIST",
+    # GitHub read-only Composio actions (run/job/log inspection, repo reads).
+    "GITHUB_GET_",
+    "GITHUB_LIST_",
+    "GITHUB_SEARCH_",
+    "GITHUB_FETCH_",
+    "GITHUB_READ_",
+    "GITHUB_DOWNLOAD_",
+    "GITHUB_VIEW_",
+    "GITHUB_CHECK_",
 )
 
 GITHUB_WRITE_PATTERNS = (
