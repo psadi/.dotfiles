@@ -11,7 +11,7 @@
 set -euo pipefail
 
 if [ "$#" -lt 2 ]; then
-  echo "usage: $(basename "$0") <chief|manager|planner|researcher|coder> <session-id-or-title>" >&2
+  echo "usage: $(basename "$0") <secretary|manager|coder> <session-id-or-title>" >&2
   exit 2
 fi
 
@@ -19,13 +19,32 @@ ROLE="$1"
 SESSION="$2"
 export KUBECONFIG="${KUBECONFIG:-$HOME/.kube/k3s.yaml}"
 
-POD=$(kubectl -n agents get pod -l "app=$ROLE" -o jsonpath='{.items[0].metadata.name}')
+case "$ROLE" in
+  secretary) APP=manager ;;
+  manager) APP=planner ;;
+  coder) APP=coder ;;
+  *) echo "unknown role '$ROLE'; expected secretary, manager or coder" >&2; exit 2 ;;
+esac
+
+POD=$(kubectl -n agents get pod -l "app=$APP" --no-headers -o custom-columns=:metadata.name 2>/dev/null | head -n 1 | tr -d '[:space:]')
 if [ -z "$POD" ]; then
-  echo "no pod found for app=$ROLE in namespace agents" >&2
+  echo "waking scaled-down $ROLE worker (deployment/$APP)" >&2
+  kubectl -n agents scale deployment/"$APP" --replicas=1 >/dev/null
+  for _ in $(seq 1 60); do
+    POD=$(kubectl -n agents get pod -l "app=$APP" --no-headers -o custom-columns=:metadata.name 2>/dev/null | head -n 1 | tr -d '[:space:]')
+    if [ -n "$POD" ]; then break; fi
+    sleep 2
+  done
+  if [ -n "$POD" ]; then
+    kubectl -n agents wait --for=condition=Ready "pod/$POD" --timeout=240s >/dev/null 2>&1 || true
+  fi
+fi
+if [ -z "$POD" ]; then
+  echo "no pod found for deployment/$APP in namespace agents" >&2
   exit 1
 fi
 
-kubectl -n agents exec -i "$POD" -c "$ROLE" -- \
+kubectl -n agents exec -i "$POD" -c "$APP" -- \
   runuser -u hermes -- env HERMES_HOME=/opt/data HOME=/opt/data \
   /opt/hermes/.venv/bin/python3 - "$SESSION" <<'PY'
 import asyncio

@@ -66,9 +66,24 @@ class ShimHandler(BaseHTTPRequestHandler):
         raw = self.rfile.read(n) if n > 0 else b"{}"
         return json.loads(raw or b"{}")
 
+    def _backend_healthy(self) -> bool:
+        conn = http.client.HTTPConnection(API_HOST, API_PORT, timeout=2)
+        try:
+            headers = {"Authorization": f"Bearer {API_KEY}"} if API_KEY else {}
+            conn.request("GET", "/health", headers=headers)
+            resp = conn.getresponse()
+            resp.read()
+            return resp.status == 200
+        except Exception:
+            return False
+        finally:
+            conn.close()
+
     def do_GET(self):
         if self.path == "/health":
-            return self._send(200, {"status": "ok", "role": ROLE})
+            if self._backend_healthy():
+                return self._send(200, {"status": "ok", "role": ROLE})
+            return self._send(503, {"status": "starting", "role": ROLE})
         self._send(404, {"error": "not found"})
 
     def do_POST(self):
@@ -139,7 +154,7 @@ class RoomLinkProxyHandler(BaseHTTPRequestHandler):
             k: v for k, v in self.headers.items()
             if k.lower() not in _HOP_BY_HOP
         }
-        conn = http.client.HTTPConnection(API_HOST, API_PORT, timeout=180)
+        conn = http.client.HTTPConnection(API_HOST, API_PORT, timeout=900)
         try:
             conn.request(method, self.path, body=body, headers=headers)
             resp = conn.getresponse()

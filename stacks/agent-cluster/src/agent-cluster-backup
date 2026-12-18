@@ -7,10 +7,33 @@ DEST="${1:-$HOME/agent-cluster-backups/$(date +%Y%m%d-%H%M%S)}"
 mkdir -p "$DEST"
 chmod 700 "$DEST"
 
+ensure_pod() {
+  local app="$1"
+  local pod
+  pod=$(kubectl -n agents get pod -l "app=$app" --no-headers -o custom-columns=:metadata.name 2>/dev/null | head -n 1 | tr -d '[:space:]')
+  if [ -z "$pod" ]; then
+    echo "waking scaled-down $app for backup" >&2
+    kubectl -n agents scale deployment/"$app" --replicas=1 >/dev/null
+    for _ in $(seq 1 60); do
+      pod=$(kubectl -n agents get pod -l "app=$app" --no-headers -o custom-columns=:metadata.name 2>/dev/null | head -n 1 | tr -d '[:space:]')
+      if [ -n "$pod" ]; then break; fi
+      sleep 2
+    done
+    if [ -n "$pod" ]; then
+      if ! kubectl -n agents wait --for=condition=Ready "pod/$pod" --timeout=240s >/dev/null 2>&1; then
+        echo "warning: $app pod $pod not ready yet; attempting backup anyway" >&2
+      fi
+    fi
+    # The controller/runner adopts woken workers and scales them back to 0
+    # after the normal idle grace period.
+  fi
+  echo "$pod"
+}
+
 backup_pod() {
   local app="$1" container="$2" path="$3" label="$4"
   local pod
-  pod=$(kubectl -n agents get pod -l "app=$app" -o jsonpath='{.items[0].metadata.name}')
+  pod=$(ensure_pod "$app")
   if [ -z "$pod" ]; then echo "skip $label: no pod" >&2; return 0; fi
   echo "backing up $label from $pod:$path -> $DEST/$label.tar.gz"
   # A live SQLite/socket tree can make tar exit 1 ("file changed as we read it");

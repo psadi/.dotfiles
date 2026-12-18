@@ -1,7 +1,7 @@
 """Manager Overseer — timely Manager acknowledgement/progress messages in Group Chats.
 
 Hosted Group Chat rooms run member turns sequentially in roster order. That means a
-long-running Coder/Planner/Researcher turn leaves the user with no visible reply until it
+long-running Manager/Coder turn leaves the user with no visible reply until it
 finishes, regardless of where Manager sits in the roster. This Chief-only plugin watches
 hosted rooms from inside the gateway process and appends *uncommitted* Manager
 ``message.member`` events to the room log:

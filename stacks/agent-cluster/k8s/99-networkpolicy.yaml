@@ -36,7 +36,9 @@ spec:
   policyTypes: [Ingress]
   ingress:
     - from: [{podSelector: {matchLabels: {app: controller}}}]
-      ports: [{protocol: TCP, port: 8080}]
+      ports:
+        - {protocol: TCP, port: 8080}
+        - {protocol: TCP, port: 8443}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
