@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Snapshot every Hermes PVC via kubectl exec tar into a local backup directory.
+# Usage: hermes-backup [dest-dir]
+set -euo pipefail
+export KUBECONFIG="${KUBECONFIG:-$HOME/.kube/k3s.yaml}"
+DEST="${1:-$HOME/hermes-cluster-backups/$(date +%Y%m%d-%H%M%S)}"
+mkdir -p "$DEST"
+chmod 700 "$DEST"
+
+ensure_pod() {
+  local app="$1"
+  local pod
+  pod=$(kubectl -n hermes get pod -l "app=$app" --no-headers -o custom-columns=:metadata.name 2>/dev/null | head -n 1 | tr -d '[:space:]')
+  if [ -z "$pod" ]; then
+    echo "waking scaled-down $app for backup" >&2
+    kubectl -n hermes scale deployment/"$app" --replicas=1 >/dev/null
+    for _ in $(seq 1 60); do
+      pod=$(kubectl -n hermes get pod -l "app=$app" --no-headers -o custom-columns=:metadata.name 2>/dev/null | head -n 1 | tr -d '[:space:]')
+      if [ -n "$pod" ]; then break; fi
+      sleep 2
+    done
+    if [ -n "$pod" ]; then
+      if ! kubectl -n hermes wait --for=condition=Ready "pod/$pod" --timeout=240s >/dev/null 2>&1; then
+        echo "warning: $app pod $pod not ready yet; attempting backup anyway" >&2
+      fi
+    fi
+    # The controller/runner adopts woken workers and scales them back to 0
+    # after the normal idle grace period.
+  fi
+  echo "$pod"
+}
+
+backup_pod() {
+  local app="$1" container="$2" path="$3" label="$4"
+  local pod
+  pod=$(ensure_pod "$app")
+  if [ -z "$pod" ]; then echo "skip $label: no pod" >&2; return 0; fi
+  echo "backing up $label from $pod:$path -> $DEST/$label.tar.gz"
+  # A live SQLite/socket tree can make tar exit 1 ("file changed as we read it");
+  # keep the archive as long as it was actually written.
+  if ! kubectl -n hermes exec "$pod" -c "$container" -- tar czf - -C "$path" . > "$DEST/$label.tar.gz"; then
+    if [ ! -s "$DEST/$label.tar.gz" ]; then
+      echo "backup failed for $label" >&2
+      return 1
+    fi
+  fi
+}
+
+backup_pod chief chief /opt/data chief-data
+backup_pod controller controller /data controller-data
+backup_pod manager manager /opt/data manager-data
+backup_pod planner planner /opt/data planner-data
+backup_pod coder coder /opt/data coder-data
+backup_pod coder coder /workspace coder-workspaces
+
+RETENTION="${BACKUP_RETENTION_DAYS:-14}"
+if [ "$RETENTION" -gt 0 ] 2>/dev/null; then
+  find "$HOME/hermes-cluster-backups" -mindepth 1 -maxdepth 1 -type d \
+    -name '20[0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]' \
+    -mtime +"$RETENTION" -exec rm -rf {} + 2>/dev/null || true
+fi
+echo "backup complete: $DEST"
+ls -lh "$DEST"

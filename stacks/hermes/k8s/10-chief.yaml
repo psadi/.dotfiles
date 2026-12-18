@@ -1,0 +1,69 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chief
+  namespace: hermes
+  labels: {app: chief, role: chief}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: chief}
+  template:
+    metadata:
+      labels: {app: chief, role: chief}
+    spec:
+      restartPolicy: Always
+      automountServiceAccountToken: false
+      containers:
+        - name: chief
+          image: nousresearch/hermes-agent@sha256:26b503759c276c8cfee55026e47d3153226f9c82ee6d5eec9c6be4ec4e79588a
+          args: ["gateway", "run"]
+          envFrom:
+            - secretRef: {name: hermes-env}
+          env:
+            - {name: SSL_CERT_FILE, value: /etc/hermes-tls/ca.crt}
+            - {name: HERMES_ROOM_LINK_URL, value: "https://chief.hermes.svc.cluster.local:8443"}
+          ports:
+            - {name: api, containerPort: 8642}
+            - {name: web, containerPort: 9120}
+          resources:
+            requests: {cpu: 200m, memory: 512Mi}
+            limits: {cpu: "1500m", memory: 2Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            seccompProfile: {type: RuntimeDefault}
+          volumeMounts:
+            - {name: data, mountPath: /opt/data}
+            - {name: ca, mountPath: /etc/hermes-tls, readOnly: true}
+        - name: roomlink-tls
+          image: nousresearch/hermes-agent@sha256:26b503759c276c8cfee55026e47d3153226f9c82ee6d5eec9c6be4ec4e79588a
+          command: ["python3", "/opt/worker/server.py"]
+          env:
+            - {name: AGENT_ROLE, value: chief}
+            - {name: API_HOST, value: 127.0.0.1}
+            - {name: API_PORT, value: "8642"}
+            - {name: HTTP_SHIM_PORT, value: ""}
+            - {name: ROOMLINK_TLS_PORT, value: "8443"}
+            - {name: ROOMLINK_TLS_CERT, value: /etc/worker-tls/tls.crt}
+            - {name: ROOMLINK_TLS_KEY, value: /etc/worker-tls/tls.key}
+          ports:
+            - {name: roomlink, containerPort: 8443}
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+            limits: {cpu: 100m, memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            seccompProfile: {type: RuntimeDefault}
+          volumeMounts:
+            - {name: worker, mountPath: /opt/worker, readOnly: true}
+            - {name: tls, mountPath: /etc/worker-tls, readOnly: true}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: chief-data}
+        - name: ca
+          configMap: {name: hermes-roomlink-ca}
+        - name: worker
+          configMap: {name: worker-server}
+        - name: tls
+          secret: {secretName: hermes-roomlink-tls}

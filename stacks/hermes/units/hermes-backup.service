@@ -1,0 +1,10 @@
+[Unit]
+Description=Backup Hermes PVCs
+After=k3s-rootless.service
+Wants=k3s-rootless.service
+
+[Service]
+Type=oneshot
+Environment=KUBECONFIG=%h/.kube/k3s.yaml
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.dotfiles/stacks/hermes/src/hermes-backup

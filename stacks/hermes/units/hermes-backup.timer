@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Hermes backup (retention 14 days)
+Requires=k3s-rootless.service
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+RandomizedDelaySec=10m
+
+[Install]
+WantedBy=timers.target
