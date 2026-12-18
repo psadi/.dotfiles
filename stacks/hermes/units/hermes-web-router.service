@@ -1,7 +1,7 @@
 [Unit]
 Description=Route Tailscale Serve host port 9120 paths to Chief and worker Webapps
-After=hermes-web-forward-chief.service hermes-web-forward-manager.service hermes-web-forward-planner.service hermes-web-forward-coder.service
-Wants=hermes-web-forward-chief.service hermes-web-forward-manager.service hermes-web-forward-planner.service hermes-web-forward-coder.service
+After=hermes-web-forward-chief.service hermes-web-forward-secretary.service hermes-web-forward-manager.service hermes-web-forward-coder.service
+Wants=hermes-web-forward-chief.service hermes-web-forward-secretary.service hermes-web-forward-manager.service hermes-web-forward-coder.service
 
 [Service]
 ExecStart=%h/.local/bin/hermes-web-router

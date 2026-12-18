@@ -48,8 +48,8 @@ backup_pod() {
 
 backup_pod chief chief /opt/data chief-data
 backup_pod controller controller /data controller-data
+backup_pod secretary secretary /opt/data secretary-data
 backup_pod manager manager /opt/data manager-data
-backup_pod planner planner /opt/data planner-data
 backup_pod coder coder /opt/data coder-data
 backup_pod coder coder /workspace coder-workspaces
 

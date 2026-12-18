@@ -6,9 +6,9 @@ source of truth; the flat files in `k8s/` are mirrors for reference.
 ## Runtime layout
 
 - `chief` — headless Hermes v1.0.5 gateway (Telegram + Webapp + API server + hosted rooms + push + approval cards). Its tool-less default profile relays to the Secretary worker and is displayed as **Secretary**; `manager` bridge profile relays to the Manager worker; `coder` relays to Coder. Holds the Webapp connection registry (`/opt/data/gateway-connections.json`), controller token and Telegram bot. No Composio config/tokens.
-- `controller` — always-on **controller + scale-to-zero runner** (`src/controller-server.py`) on `:8080`: approvals/todos/audit/dispatch API plus `/runner/<role>/...` proxy. On a request it scales the target worker deployment `0→1`, waits for real Hermes `/health` over worker TLS `:8443`, proxies the request, tracks in-flight calls, and scales the deployment back to `0` after `RUNNER_IDLE_SECONDS` (default `600`) with no active request and no pending approval for that role. A namespaced ServiceAccount `agent-runner` can only `get/patch/update` deployments `manager`, `planner`, `coder`. The reaper also adopts workers started outside the runner (for example by backup) so they return to zero after the normal idle grace period.
-- `manager` worker pod (scales to `0` when idle) — role **Secretary**: own PVC, Claude Haiku fallback `gpt-5.6-luna`, **sole Composio holder** limited to Gmail + Calendar + todos (`todo` toolset); no terminal/file/web/GitHub; all writes approval-gated. Displayed as **Secretary** through Chief's tool-less default profile relay.
-- `planner` worker pod (scales to `0` when idle) — role **Manager**: own PVC, GLM-5.3 fallback `deepseek-v4.1-flash`, read-only GitHub MCP + web + todo/memory/skills; project planning, research, Coder oversight, no terminal or private mail. Displayed as **Manager** through Chief's `manager` bridge profile.
+- `controller` — always-on **controller + scale-to-zero runner** (`src/controller-server.py`) on `:8080`: approvals/todos/audit/dispatch API plus `/runner/<role>/...` proxy. On a request it scales the target worker deployment `0→1`, waits for real Hermes `/health` over worker TLS `:8443`, proxies the request, tracks in-flight calls, and scales the deployment back to `0` after `RUNNER_IDLE_SECONDS` (default `600`) with no active request and no pending approval for that role. A namespaced ServiceAccount `agent-runner` can only `get/patch/update` deployments `secretary`, `manager`, `coder`. The reaper also adopts workers started outside the runner (for example by backup) so they return to zero after the normal idle grace period.
+- `secretary` worker pod (scales to `0` when idle) — role **Secretary**: own PVC, Claude Haiku fallback `gpt-5.6-luna`, **sole Composio holder** limited to Gmail + Calendar + todos (`todo` toolset); no terminal/file/web/GitHub; all writes approval-gated. Displayed as **Secretary** through Chief's tool-less default profile relay.
+- `manager` worker pod (scales to `0` when idle) — role **Manager**: own PVC, GLM-5.3 fallback `deepseek-v4.1-flash`, read-only GitHub MCP + web + todo/memory/skills; project planning, research, Coder oversight, no terminal or private mail. Displayed as **Manager** through Chief's `manager` bridge profile.
 - `coder` worker pod (scales to `0` when idle) — own PVCs (`coder-data`, `coder-workspaces` at `/workspace`), local image
   `local/agent-coder:0.2` (Hermes base + OpenCode CLI + mise + gh + git), DeepSeek v4.1-flash,
   terminal/file/skills/todo/web toolsets limited to `/workspace` (`HERMES_WRITE_SAFE_ROOT=/workspace:/opt/data`
@@ -65,7 +65,7 @@ Each worker is a full Hermes gateway, not just a task wrapper:
   appear in the Channels UI; only Telegram + the Hermes Mobile connector are configured.
 
 NetworkPolicy ingress is restricted to:
-- chief, manager, coder → controller `:8080` (dispatch + approval requests + runner proxy)
+- chief, secretary, coder → controller `:8080` (dispatch + approval requests + runner proxy)
 - controller → workers `:8080` and `:8443` (dispatch + real readiness health + runner proxy)
 - chief → workers `:9120` (Webapp relay)
 - agent pods → workers `:8443` (RoomLink; chief is excluded from default-deny ingress so is reachable too)
@@ -74,7 +74,7 @@ NetworkPolicy ingress is restricted to:
 
 - Controller approvals API (`/approvals`, `/approvals/request`, `/approvals/<id>/approve|deny`) stores
   fingerprinted, one-time approvals; `agentctl approvals|approve <id>|deny <id>` is the human UI.
-- Secretary (`manager` pod) runs a fail-closed `pre_tool_call` hook on `tool_call|mcp__composio__.*`: read-only Gmail/Calendar actions pass; non-Gmail/Calendar Composio apps and remote bash/workbench/proxy/`read_resource`/`list_resources` are policy-blocked with `BLOCKED_POLICY` without creating an approval request; Gmail/Calendar writes are blocked with `APPROVAL_REQUIRED #<id>` until approved (consumed once). Secretary has no GitHub/web/coding tools. Manager has read-only GitHub MCP + web; large GitHub Actions logs are delegated to Coder (`gh api .../actions/jobs/<job_id>/logs` in its own pod).
+- Secretary (`secretary` pod) runs a fail-closed `pre_tool_call` hook on `tool_call|mcp__composio__.*`: read-only Gmail/Calendar actions pass; non-Gmail/Calendar Composio apps and remote bash/workbench/proxy/`read_resource`/`list_resources` are policy-blocked with `BLOCKED_POLICY` without creating an approval request; Gmail/Calendar writes are blocked with `APPROVAL_REQUIRED #<id>` until approved (consumed once). Secretary has no GitHub/web/coding tools. Manager has read-only GitHub MCP + web; large GitHub Actions logs are delegated to Coder (`gh api .../actions/jobs/<job_id>/logs` in its own pod).
 - **Interactive approvals in the app:** Secretary/Coder hooks wait (up to
   `APPROVAL_WAIT_SECONDS`, default 180s; hook config timeout 220s) for decisions instead of
   immediately ending the turn. Chief's `manager-overseer` plugin exposes pending controller
@@ -91,20 +91,20 @@ NetworkPolicy ingress is restricted to:
   `gh repo create/delete/edit`, `gh pr create/merge`, `gh release create`, `gh api` writes, or
   `git send-email`; same controller approval flow.
 - Hooks read the controller token from the mounted `controller-auth` secret at
-  `/etc/controller-auth/AGENT_TOKEN`; controller pod is NetworkPolicy-accessible from manager/coder.
+  `/etc/controller-auth/AGENT_TOKEN`; controller pod is NetworkPolicy-accessible from secretary/coder.
 
 ## Secrets / host files (not committed)
 
 - `~/.config/hermes/worker-runtime.env` — per-worker `API_SERVER_KEY` and
-  `HERMES_DASHBOARD_SESSION_TOKEN`; used to create the `manager-runtime` (Secretary),
-  `planner-runtime` (Manager), `coder-runtime` Kubernetes secrets.
-- `~/.config/hermes/tls/` — local CA + server cert/key with SANs for `chief`, `manager`,
-  `planner`, and `coder` service DNS names (legacy researcher SAN remains in the current cert).
+  `HERMES_DASHBOARD_SESSION_TOKEN`; used to create the `secretary-runtime` (Secretary),
+  `manager-runtime` (Manager), `coder-runtime` Kubernetes secrets.
+- `~/.config/hermes/tls/` — local CA + server cert/key with SANs for `chief`, `secretary`,
+  `manager`, and `coder` service DNS names in namespace `hermes`.
   Installed into ConfigMap `hermes-roomlink-ca` and Secret `hermes-roomlink-tls`. All agent pods trust it via `SSL_CERT_FILE=/etc/hermes-tls/ca.crt`.
 - `~/.config/hermes/github.env` — GitHub token for the `github-env` secret.
 - `~/.config/hermes/magnitude.env` — Magnitude API key + base URL.
 - Secrets in namespace `hermes`: `hermes-env`, `github-env`, `controller-auth`,
-  `magnitude-env`, `manager-runtime`, `planner-runtime`, `coder-runtime`,
+  `magnitude-env`, `secretary-runtime`, `manager-runtime`, `coder-runtime`,
   `hermes-roomlink-tls`.
 - k9s/`kubectl` use the merged `~/.kube/config`: context `tinkerpad-rootless` (from `~/.kube/k3s.yaml`)
   is current; the previous `kiri` entry is preserved; backup at `~/.kube/config.pre-agent-cluster.bak`.
@@ -134,7 +134,7 @@ kubectl -n hermes exec "$P" -c chief -- curl -s http://controller:8080/runner/st
 # (message the bot or scale the deployment to 1), then check real Hermes health from Chief:
 kubectl -n hermes exec "$P" -c chief -- \
   curl -s --cacert /etc/hermes-tls/ca.crt \
-  https://manager.hermes.svc.cluster.local:8443/health
+  https://secretary.hermes.svc.cluster.local:8443/health
 
 # k9s / kubectl use merged kubeconfig directly (context tinkerpad-rootless)
 k9s

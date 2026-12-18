@@ -16,7 +16,7 @@ metadata: {name: agent-runner, namespace: hermes}
 rules:
   - apiGroups: ["apps"]
     resources: ["deployments", "deployments/scale"]
-    resourceNames: ["manager", "planner", "coder"]
+    resourceNames: ["secretary", "manager", "coder"]
     verbs: ["get", "patch", "update"]
   - apiGroups: ["apps"]
     resources: ["deployments"]

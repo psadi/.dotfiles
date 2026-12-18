@@ -20,8 +20,8 @@ SESSION="$2"
 export KUBECONFIG="${KUBECONFIG:-$HOME/.kube/k3s.yaml}"
 
 case "$ROLE" in
-  secretary) APP=manager ;;
-  manager) APP=planner ;;
+  secretary) APP=secretary ;;
+  manager) APP=manager ;;
   coder) APP=coder ;;
   *) echo "unknown role '$ROLE'; expected secretary, manager or coder" >&2; exit 2 ;;
 esac

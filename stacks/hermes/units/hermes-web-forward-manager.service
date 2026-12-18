@@ -1,10 +1,10 @@
 [Unit]
-Description=Port-forward Hermes manager Webapp to host loopback
+Description=Port-forward Hermes Manager Webapp (service manager) to host loopback
 After=k3s-rootless.service
 Wants=k3s-rootless.service
 
 [Service]
-ExecStart=/usr/sbin/kubectl --kubeconfig %h/.kube/k3s.yaml -n hermes port-forward svc/manager 9131:9120 --address 127.0.0.1
+ExecStart=/usr/sbin/kubectl --kubeconfig %h/.kube/k3s.yaml -n hermes port-forward svc/manager 9132:9120 --address 127.0.0.1
 Restart=always
 RestartSec=3
 

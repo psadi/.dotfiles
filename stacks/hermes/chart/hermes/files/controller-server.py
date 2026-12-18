@@ -6,7 +6,7 @@ Endpoints (agent token except /health, /runner/*):
   POST /dispatch  (role: secretary|manager|coder)
   * /runner/<role>/...  - scale worker 0->1, wait for /health, proxy to worker HTTPS API
 
-Workers (`manager`=Secretary, `planner`=Manager, `coder`=Coder) run as replicas 0 when
+Workers (`secretary`=Secretary, `manager`=Manager, `coder`=Coder) run as replicas 0 when
 idle. The runner tracks in-flight requests per role and scales a role to 0 after
 RUNNER_IDLE_SECONDS (default 600s) with no active requests and no pending approvals.
 """
@@ -33,16 +33,16 @@ KUBE_API = "https://kubernetes.default.svc"
 
 ROLES = {
     "secretary": {
-        "deployment": "manager",
-        "host": "manager.hermes.svc.cluster.local",
+        "deployment": "secretary",
+        "host": "secretary.hermes.svc.cluster.local",
         "actor": "secretary",
-        "run_url": "http://manager:8080/run",
+        "run_url": "http://secretary:8080/run",
     },
     "manager": {
-        "deployment": "planner",
-        "host": "planner.hermes.svc.cluster.local",
+        "deployment": "manager",
+        "host": "manager.hermes.svc.cluster.local",
         "actor": "manager",
-        "run_url": "http://planner:8080/run",
+        "run_url": "http://manager:8080/run",
     },
     "coder": {
         "deployment": "coder",

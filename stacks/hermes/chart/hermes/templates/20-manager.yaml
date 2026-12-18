@@ -1,9 +1,6 @@
 apiVersion: apps/v1
 kind: Deployment
-metadata:
-  name: manager
-  namespace: hermes
-  labels: {app: manager, role: manager}
+metadata: {name: manager, namespace: hermes, labels: {app: manager, role: manager}}
 spec:
   replicas: 0
   strategy: {type: Recreate}
@@ -18,6 +15,7 @@ spec:
           args: ["gateway", "run"]
           envFrom:
             - secretRef: {name: hermes-env}
+            - secretRef: {name: github-env}
             - secretRef: {name: manager-runtime}
           env:
             - {name: SSL_CERT_FILE, value: /etc/hermes-tls/ca.crt}
@@ -29,7 +27,6 @@ spec:
           volumeMounts:
             - {name: data, mountPath: /opt/data}
             - {name: ca, mountPath: /etc/hermes-tls, readOnly: true}
-            - {name: controller-auth, mountPath: /etc/controller-auth, readOnly: true}
         - name: worker-http
           image: nousresearch/hermes-agent@sha256:26b503759c276c8cfee55026e47d3153226f9c82ee6d5eec9c6be4ec4e79588a
           command: ["python3", "/opt/worker/server.py"]
@@ -72,8 +69,6 @@ spec:
           configMap: {name: worker-server}
         - name: tls
           secret: {secretName: hermes-roomlink-tls}
-        - name: controller-auth
-          secret: {secretName: controller-auth}
 ---
 apiVersion: v1
 kind: Service
