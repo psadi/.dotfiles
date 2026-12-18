@@ -48,8 +48,9 @@ POLICY_DENIED_COMPOSIO = frozenset({
     "list_resources",
 })
 
-# Read-only action slugs allowed without human approval. Anything else (including an
-# unrecognised slug, missing slug, or any write verb) requires approval.
+# Secretary has Gmail + Calendar only. Other apps (GitHub/Notion/Drive/etc.) are
+# policy-blocked even if approved; Gmail/Calendar reads are free, writes need approval.
+SECRETARY_APP_PREFIXES = ("GMAIL_", "GOOGLECALENDAR_")
 READ_SLUG_PREFIXES = (
     "GMAIL_FETCH_",
     "GMAIL_LIST_",
@@ -59,23 +60,6 @@ READ_SLUG_PREFIXES = (
     "GOOGLECALENDAR_GET_",
     "GOOGLECALENDAR_LIST",
     "GOOGLECALENDAR_FIND_",
-    "GOOGLEDRIVE_FIND_",
-    "GOOGLEDRIVE_LIST_",
-    "GOOGLEDRIVE_GET_",
-    "NOTION_SEARCH",
-    "NOTION_FETCH",
-    "NOTION_QUERY",
-    "NOTION_GET",
-    "NOTION_LIST",
-    # GitHub read-only Composio actions (run/job/log inspection, repo reads).
-    "GITHUB_GET_",
-    "GITHUB_LIST_",
-    "GITHUB_SEARCH_",
-    "GITHUB_FETCH_",
-    "GITHUB_READ_",
-    "GITHUB_DOWNLOAD_",
-    "GITHUB_VIEW_",
-    "GITHUB_CHECK_",
 )
 
 GITHUB_WRITE_PATTERNS = (
@@ -247,30 +231,48 @@ def composio_decision(call_name: str, arguments: dict) -> tuple[bool, str, str]:
 
 
 def manager_check(calls: list[dict]) -> None:
+    role_title = "Secretary" if ROLE == "secretary" else "Manager"
     risky = []
     for call in calls:
         name = str(call.get("name") or "")
         if "composio" not in name.lower():
             continue
-        bare = name.split("mcp__composio__", 1)[-1] if "mcp__composio__" in name else name
-        if bare.strip() in POLICY_DENIED_COMPOSIO:
+        bare = (name.split("mcp__composio__", 1)[-1] if "mcp__composio__" in name else name).strip()
+        if bare in POLICY_DENIED_COMPOSIO:
             block(
-                f"BLOCKED_POLICY: Manager has no terminal or Composio sandbox-file reader ({bare.strip()}). "
-                "Do not use remote bash/workbench or read/list_resource for large results. "
-                "Report metadata/preview and ask @coder (Coder has gh + terminal) to fetch the full log."
+                f"BLOCKED_POLICY: {role_title} has no terminal or Composio sandbox-file reader ({bare}). "
+                "Do not use remote bash/workbench or read/list_resource."
             )
-        needs, label, summary = composio_decision(name, call.get("arguments") or {})
-        if needs:
-            risky.append({"name": name, "arguments": call.get("arguments") or {}, "label": label, "summary": summary})
+        if bare in SAFE_COMPOSIO_TOOLS:
+            continue
+        args = call.get("arguments") or {}
+        if bare == "COMPOSIO_MULTI_EXECUTE_TOOL":
+            slugs: list[str] = []
+            collect_slugs(args, slugs)
+            slugs = list(dict.fromkeys(slugs))
+        else:
+            slugs = [bare.upper()] if bare else []
+        disallowed = [slug for slug in slugs if not slug.startswith(SECRETARY_APP_PREFIXES)]
+        if disallowed:
+            block(
+                f"BLOCKED_POLICY: {role_title} only has Gmail and Calendar access; blocked Composio "
+                f"action(s): {', '.join(disallowed)}. Do not try GitHub, Notion, Drive or other apps."
+            )
+        if slugs and all(slug.startswith(READ_SLUG_PREFIXES) for slug in slugs):
+            continue
+        label = "composio:" + (",".join(slugs) if slugs else f"{bare or 'UNKNOWN'}(unparsed)")
+        summary = json.dumps(args, ensure_ascii=False, default=str)[:1500]
+        risky.append({"name": name, "arguments": args, "label": label[:180], "summary": summary})
     if not risky:
         allow()
     labels = ",".join(r["label"] for r in risky)
     detail = "\n".join(f"{r['label']}: {r['summary']}" for r in risky)[:1900]
     fp = digest([{"name": r["name"], "arguments": r["arguments"]} for r in risky])
+    actor = ROLE if ROLE in {"secretary", "manager"} else "secretary"
     try:
-        answer = request_approval("manager", f"composio_write:{labels}"[:200], detail, fp)
+        answer = request_approval(actor, f"composio_write:{labels}"[:200], detail, fp)
         if not answer.get("allowed") and answer.get("status", "pending") == "pending":
-            answer = wait_for_approval(answer, "manager", f"composio_write:{labels}"[:200], detail, fp)
+            answer = wait_for_approval(answer, actor, f"composio_write:{labels}"[:200], detail, fp)
     except Exception as exc:
         block(f"APPROVAL_SERVICE_UNAVAILABLE: {exc}. Action blocked; no external write was executed.")
     aid = answer.get("id")
@@ -289,7 +291,6 @@ def manager_check(calls: list[dict]) -> None:
         f"Do not retry the exact tool call until the human approves approval #{aid} in the app "
         f"(Allow/Deny card) or replies yes/no in chat."
     )
-
 
 def canonical_command(command: str) -> str:
     """Normalize a wrapped shell command so equivalent retries share one approval fingerprint."""
@@ -345,7 +346,7 @@ def main() -> None:
     except Exception as exc:
         block(f"APPROVAL_HOOK_INVALID_PAYLOAD: {exc}. Blocked fail-closed.")
     calls = normalize_calls(payload)
-    if ROLE == "manager":
+    if ROLE in {"manager", "secretary"}:
         manager_check(calls)
     elif ROLE == "coder":
         coder_check(calls)

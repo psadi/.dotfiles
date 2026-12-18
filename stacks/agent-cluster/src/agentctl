@@ -16,7 +16,7 @@ def call(method, path, body=None):
 def main():
     a=sys.argv[1:]
     if not a:
-        print("usage: agentctl dispatch <manager|planner|researcher|coder> <query...> | todos | todo-add <text> | audit | approvals | approve <id> | deny <id>")
+        print("usage: agentctl dispatch <secretary|manager|coder> <query...> | todos | todo-add <text> | audit | approvals | approve <id> | deny <id>")
         return
     cmd=a[0]
     if cmd=="dispatch":

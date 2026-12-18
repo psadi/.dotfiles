@@ -1,14 +1,13 @@
 ---
 name: agentctl
-description: Dispatch tasks to specialist agents (manager, planner, researcher, coder), manage todos/audit, and approve or deny gated actions via the cluster controller.
+description: Dispatch tasks to specialist agents (secretary, manager, coder), manage todos/audit, and approve or deny gated actions via the cluster controller.
 ---
 # agentctl
 
 Use `/opt/data/bin/agentctl` from the terminal to coordinate specialist agents:
 
-- Dispatch to manager (private email/calendar assistant, Claude Haiku): `agentctl dispatch manager "<request>"`
-- Dispatch to planner: `agentctl dispatch planner "<request>"`
-- Dispatch to researcher: `agentctl dispatch researcher "<request>"`
+- Dispatch to secretary (private email/calendar/todo assistant, Claude Haiku): `agentctl dispatch secretary "<request>"`
+- Dispatch to manager (projects/planning/research oversight, GLM-5.3): `agentctl dispatch manager "<request>"`
 - Dispatch to coder (OpenCode/mise workspace pod): `agentctl dispatch coder "<request>"`
 - Add todo: `agentctl todo-add "<text>"`; list: `agentctl todos`
 - View audit: `agentctl audit`

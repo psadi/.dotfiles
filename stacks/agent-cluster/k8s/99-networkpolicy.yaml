@@ -32,7 +32,7 @@ metadata:
 spec:
   podSelector:
     matchExpressions:
-      - {key: role, operator: In, values: [manager, planner, researcher, coder]}
+      - {key: role, operator: In, values: [manager, planner, coder]}
   policyTypes: [Ingress]
   ingress:
     - from: [{podSelector: {matchLabels: {app: controller}}}]
@@ -46,7 +46,7 @@ metadata:
 spec:
   podSelector:
     matchExpressions:
-      - {key: role, operator: In, values: [manager, planner, researcher, coder]}
+      - {key: role, operator: In, values: [manager, planner, coder]}
   policyTypes: [Ingress]
   ingress:
     - from: [{podSelector: {matchLabels: {app: chief}}}]
@@ -60,11 +60,11 @@ metadata:
 spec:
   podSelector:
     matchExpressions:
-      - {key: role, operator: In, values: [manager, planner, researcher, coder]}
+      - {key: role, operator: In, values: [manager, planner, coder]}
   policyTypes: [Ingress]
   ingress:
     - from:
         - podSelector:
             matchExpressions:
-              - {key: role, operator: In, values: [chief, manager, planner, researcher, coder]}
+              - {key: role, operator: In, values: [chief, manager, planner, coder]}
       ports: [{protocol: TCP, port: 8443}]

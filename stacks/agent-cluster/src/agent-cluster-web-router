@@ -5,9 +5,8 @@ Tailscale Serve forwards https://tinkerpad.taildfe236.ts.net/ to 127.0.0.1:9120.
 This router sends root paths to Chief's Webapp (127.0.0.1:9121) and mounts each
 worker Webapp under a path prefix:
 
-    /manager/...     -> 127.0.0.1:9131/...  (X-Forwarded-Prefix: /manager)
-    /planner/...     -> 127.0.0.1:9132/...  (X-Forwarded-Prefix: /planner)
-    /researcher/...  -> 127.0.0.1:9133/...  (X-Forwarded-Prefix: /researcher)
+    /secretary/...   -> 127.0.0.1:9131/...  (X-Forwarded-Prefix: /secretary)
+    /manager/...     -> 127.0.0.1:9132/...  (X-Forwarded-Prefix: /manager)
 
 HTTP requests use Connection: close so each request is rewritten independently;
 WebSocket upgrades are passed through as a raw bidirectional tunnel after the
@@ -25,9 +24,8 @@ CHIEF_HOST = os.environ.get("CHIEF_WEB_HOST", "127.0.0.1")
 CHIEF_PORT = int(os.environ.get("CHIEF_WEB_PORT", "9121"))
 
 PREFIXES = {
-    "/manager": (os.environ.get("MANAGER_WEB_HOST", "127.0.0.1"), int(os.environ.get("MANAGER_WEB_PORT", "9131"))),
-    "/planner": (os.environ.get("PLANNER_WEB_HOST", "127.0.0.1"), int(os.environ.get("PLANNER_WEB_PORT", "9132"))),
-    "/researcher": (os.environ.get("RESEARCHER_WEB_HOST", "127.0.0.1"), int(os.environ.get("RESEARCHER_WEB_PORT", "9133"))),
+    "/secretary": (os.environ.get("SECRETARY_WEB_HOST", "127.0.0.1"), int(os.environ.get("SECRETARY_WEB_PORT", "9131"))),
+    "/manager": (os.environ.get("MANAGER_WEB_HOST", "127.0.0.1"), int(os.environ.get("MANAGER_WEB_PORT", "9132"))),
     "/coder": (os.environ.get("CODER_WEB_HOST", "127.0.0.1"), int(os.environ.get("CODER_WEB_PORT", "9134"))),
 }
 

@@ -111,7 +111,7 @@ class _Overseer:
             self._pending_approvals = [
                 row for row in rows
                 if isinstance(row, dict) and row.get("status") == "pending"
-                and str(row.get("actor") or "") in {"manager", "coder"}
+                and str(row.get("actor") or "") in {"secretary", "manager", "coder"}
             ]
         except Exception as exc:
             _log(f"pending approval refresh failed: {exc!r}")

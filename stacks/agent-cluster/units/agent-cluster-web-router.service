@@ -1,7 +1,7 @@
 [Unit]
 Description=Route Tailscale Serve host port 9120 paths to Chief and worker Webapps
-After=chief-web-forward.service worker-web-forward-manager.service worker-web-forward-planner.service worker-web-forward-researcher.service
-Wants=chief-web-forward.service worker-web-forward-manager.service worker-web-forward-planner.service worker-web-forward-researcher.service
+After=chief-web-forward.service worker-web-forward-manager.service worker-web-forward-planner.service
+Wants=chief-web-forward.service worker-web-forward-manager.service worker-web-forward-planner.service
 
 [Service]
 ExecStart=%h/.local/bin/agent-cluster-web-router

@@ -5,13 +5,10 @@ source of truth; the flat files in `k8s/` are mirrors for reference.
 
 ## Runtime layout
 
-- `chief` — Hermes v1.0.5 gateway (Telegram + Webapp + API server), default profile titled **Chief**.
-  Holds the Webapp connection registry (`/opt/data/gateway-connections.json`), controller token and
-  the Telegram bot. No Composio config/tokens.
+- `chief` — headless Hermes v1.0.5 gateway (Telegram + Webapp + API server + hosted rooms + push + approval cards). Its tool-less default profile relays to the Secretary worker and is displayed as **Secretary**; `manager` bridge profile relays to the Manager worker; `coder` relays to Coder. Holds the Webapp connection registry (`/opt/data/gateway-connections.json`), controller token and Telegram bot. No Composio config/tokens.
 - `controller` — dispatch/todo/audit/approvals HTTP API on `:8080`; `agentctl` on chief talks to it.
-- `manager` — own pod + PVC, Claude Haiku, **sole Composio holder** (Gmail/Calendar), no terminal/file/web.
-- `planner` / `researcher` — own pods + PVCs, GLM-5.3, read-only GitHub MCP + web,
-  no terminal/file/code-exec (Notion MCP removed after empty OAuth tokens parked it).
+- `manager` worker pod — role **Secretary**: own PVC, Claude Haiku fallback `gpt-5.6-luna`, **sole Composio holder** limited to Gmail + Calendar + todos (`todo` toolset); no terminal/file/web/GitHub; all writes approval-gated. Displayed as **Secretary** through Chief's tool-less default profile relay.
+- `planner` worker pod — role **Manager**: own PVC, GLM-5.3 fallback `deepseek-v4.1-flash`, read-only GitHub MCP + web + todo/memory/skills; project planning, research, Coder oversight, no terminal or private mail. Displayed as **Manager** through Chief's `manager` bridge profile.
 - `coder` — own pod + PVCs (`coder-data`, `coder-workspaces` at `/workspace`), local image
   `local/agent-coder:0.2` (Hermes base + OpenCode CLI + mise + gh + git), DeepSeek v4.1-flash,
   terminal/file/skills/todo/web toolsets limited to `/workspace` (`HERMES_WRITE_SAFE_ROOT=/workspace:/opt/data`
@@ -36,7 +33,7 @@ Each worker is a full Hermes gateway, not just a task wrapper:
 - Profile metadata (`profile.yaml`) gives each worker a title/description:
   display names **Manager**, **Planner**, **Researcher**.
 - **Mobile app visibility**: the mobile client only lists Chief's local `/api/profiles`, so Chief's
-  gateway serves four local bridge profiles (`/opt/data/profiles/{manager,planner,researcher,coder}`)
+  gateway serves bridge profiles (`/opt/data/profiles/{manager,coder}`) plus the default Secretary relay; the mobile app roster is **Secretary, Manager, Coder**
   with `gateway.multiplex_profiles: true`. Each bridge profile is tool-less (`platform_toolsets: []`
   plus `agent.disabled_toolsets: [mobile_device]`) and uses a `custom:<role>-worker` provider pointing
   at that worker pod's TLS RoomLink API (`https://<role>.agents.svc.cluster.local:8443/v1`). The
@@ -46,8 +43,8 @@ Each worker is a full Hermes gateway, not just a task wrapper:
 - Chief's shared connection registry lists only `local`; remote entries caused duplicate rosters in
   Webapp/Desktop and are not used by the mobile client.
 - Host `agent-cluster-web-router.service` still listens on `127.0.0.1:9120` behind Tailscale Serve,
-  routing root `/` to Chief (`chief-web-forward.service` on 9121) and `/manager`, `/planner`,
-  `/researcher`, `/coder` to the worker Webapps (`worker-web-forward-*.service` on 9131-9134) with
+  routing root `/` to Chief (`chief-web-forward.service` on 9121) and `/secretary`, `/manager`,
+  `/coder` to the worker Webapps (`worker-web-forward-*.service` on 9131-9134) with
   `X-Forwarded-Prefix` for direct Webapp/browser access. Workers carry the same dashboard basic-auth
   username/password hash as Chief for that direct access path.
 - Group chats owned by a gateway dispatch remote members over RoomLink HTTPS (`:8443`), so each
@@ -106,15 +103,15 @@ NetworkPolicy ingress is restricted to:
 ## Secrets / host files (not committed)
 
 - `~/.config/agent-cluster/worker-runtime.env` — per-worker `API_SERVER_KEY` and
-  `HERMES_DASHBOARD_SESSION_TOKEN`; used to create the `manager-runtime`, `planner-runtime`,
-  `researcher-runtime`, `coder-runtime` Kubernetes secrets.
+  `HERMES_DASHBOARD_SESSION_TOKEN`; used to create the `manager-runtime` (Secretary),
+  `planner-runtime` (Manager), `coder-runtime` Kubernetes secrets.
 - `~/.config/agent-cluster/tls/` — local CA + server cert/key with SANs for chief/manager/planner/
   researcher/coder service DNS names. Installed into ConfigMap `hermes-roomlink-ca` and Secret
   `hermes-roomlink-tls`. All agent pods trust it via `SSL_CERT_FILE=/etc/hermes-tls/ca.crt`.
 - `~/.config/agent-cluster/github.env` — GitHub token for the `github-env` secret.
 - `~/.config/agent-cluster/magnitude.env` — Magnitude API key + base URL.
 - Secrets in namespace `agents`: `hermes-env`, `github-env`, `controller-auth`,
-  `magnitude-env`, `manager-runtime`, `planner-runtime`, `researcher-runtime`, `coder-runtime`,
+  `magnitude-env`, `manager-runtime`, `planner-runtime`, `coder-runtime`,
   `hermes-roomlink-tls`.
 - k9s/`kubectl` use the merged `~/.kube/config`: context `tinkerpad-rootless` (from `~/.kube/k3s.yaml`)
   is current; the previous `kiri` entry is preserved; backup at `~/.kube/config.pre-agent-cluster.bak`.
@@ -206,9 +203,6 @@ Chief's `config.yaml` has `gateway.multiplex_profiles: true`.
 - Old Docker Hermes compose stack and launcher were archived under `~/hermes-backups/` and removed
   from the dotfiles; `bootstrap.sh` no longer configures `hermes-backup` or `hermes-stack`.
   `~/.hermes` and `~/hermes-backups` remain as backups.
-- Planner/Researcher Notion MCP was removed from their configs (OAuth token files were empty); their
-  read-only GitHub MCP and web tools remain. Re-add Notion later after an interactive
-  `hermes -p planner mcp login notion` (and same for researcher) if needed.
 - Pod Security is namespace `baseline`; containers keep `allowPrivilegeEscalation: false` and
   `seccompProfile: RuntimeDefault` (Hermes images start as root to drop to uid 1000, so `restricted`
   would reject them).

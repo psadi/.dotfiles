@@ -3,9 +3,8 @@ import json, os, re, sqlite3, urllib.request, urllib.error, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 DB="/data/controller.db"; TOKEN=os.environ.get("AGENT_TOKEN","")
 ROLES={
-    "manager":"http://manager:8080/run",
-    "planner":"http://planner:8080/run",
-    "researcher":"http://researcher:8080/run",
+    "secretary":"http://manager:8080/run",
+    "manager":"http://planner:8080/run",
     "coder":"http://coder:8080/run",
 }
 def now(): return datetime.datetime.utcnow().isoformat()+"Z"
