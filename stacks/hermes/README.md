@@ -14,10 +14,6 @@ source of truth; the flat files in `k8s/` are mirrors for reference.
   terminal/file/skills/todo/web toolsets limited to `/workspace` (`HERMES_WRITE_SAFE_ROOT=/workspace:/opt/data`
   so `write_file`/`patch` can edit repos as well as scratch); GitHub push/create/API mutations
   hard-gated by approval hook. Service exposes `:8080`, `:9120`, `:8443`.
-- Host `magnitude.service` — Qwen3.5 4B Q4_K_M on the Radeon Vulkan iGPU, exposed to k3s at
-  `magnitude.hermes.svc.cluster.local:10100` (host `172.17.0.1`, stable Docker bridge). The old
-  `magnitude-fallback-watch.service` is disabled because Chief is now a tool-less relay; workers
-  use their configured OpenCode Go model and fallback provider list.
 
 ## Multi-agent app visibility (Bot Mode)
 
@@ -102,9 +98,8 @@ NetworkPolicy ingress is restricted to:
   `manager`, and `coder` service DNS names in namespace `hermes`.
   Installed into ConfigMap `hermes-roomlink-ca` and Secret `hermes-roomlink-tls`. All agent pods trust it via `SSL_CERT_FILE=/etc/hermes-tls/ca.crt`.
 - `~/.config/hermes/github.env` — GitHub token for the `github-env` secret.
-- `~/.config/hermes/magnitude.env` — Magnitude API key + base URL.
 - Secrets in namespace `hermes`: `hermes-env`, `github-env`, `controller-auth`,
-  `magnitude-env`, `secretary-runtime`, `manager-runtime`, `coder-runtime`,
+  `secretary-runtime`, `manager-runtime`, `coder-runtime`,
   `hermes-roomlink-tls`.
 - k9s/`kubectl` use the merged `~/.kube/config`: context `tinkerpad-rootless` (from `~/.kube/k3s.yaml`)
   is current; the previous `kiri` entry is preserved; backup at `~/.kube/config.pre-agent-cluster.bak`.
