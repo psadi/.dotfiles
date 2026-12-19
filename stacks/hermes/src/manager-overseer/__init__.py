@@ -19,6 +19,7 @@ alter scheduling or consume member turns.
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import os
 import re
@@ -115,6 +116,126 @@ class _Overseer:
             ]
         except Exception as exc:
             _log(f"pending approval refresh failed: {exc!r}")
+
+    @staticmethod
+    def _direct_actor(session_key: str) -> str:
+        key = str(session_key or "")
+        if ":manager:" in key:
+            return "manager"
+        if ":coder:" in key:
+            return "coder"
+        return "secretary"
+
+    @staticmethod
+    def _synthetic_approval_data(row: dict) -> dict:
+        aid = str(row.get("id"))
+        actor = str(row.get("actor") or "secretary").capitalize()
+        action = re.sub(r"\s+", " ", str(row.get("action") or "")).strip()
+        detail = re.sub(r"\s+", " ", str(row.get("detail") or "")).strip()
+        description = f"{actor} requests approval #{aid}: {action[:240]}"
+        if detail:
+            description += f" — {detail[:420]}"
+        return {
+            "request_id": f"controller-approval:{aid}",
+            "command": f"{actor} approval #{aid}: {action[:240]}",
+            "description": description,
+            "choices": ["once", "deny"],
+            "allow_permanent": False,
+            "allow_session": False,
+            "controller_approval_id": int(aid),
+        }
+
+    def _sync_direct_session(self, session_key: str, *, notify: bool = False) -> None:
+        from approval import gate
+
+        actor = self._direct_actor(session_key)
+        wanted = {
+            f"controller-approval:{row.get('id')}": row
+            for row in self._pending_approvals
+            if str(row.get("actor") or "") == actor
+        }
+        added = []
+        dropped = []
+        with gate._lock:
+            queue = gate._gateway_queues.get(session_key, [])
+            kept = []
+            for entry in queue:
+                if getattr(entry, "controller_approval_id", None) is not None:
+                    req = str((entry.data or {}).get("request_id") or "")
+                    if req not in wanted:
+                        dropped.append(entry)
+                        continue
+                kept.append(entry)
+            existing = {str((e.data or {}).get("request_id") or "") for e in kept}
+            for req, row in wanted.items():
+                if req in existing:
+                    continue
+                entry = _ControllerApprovalEntry(self._synthetic_approval_data(row))
+                kept.append(entry)
+                added.append(entry)
+            if kept:
+                gate._gateway_queues[session_key] = kept
+            else:
+                gate._gateway_queues.pop(session_key, None)
+            notify_cb = gate._gateway_notify_cbs.get(session_key) if notify else None
+        for entry in dropped:
+            settle = getattr(entry, "settle", None)
+            if callable(settle):
+                try:
+                    settle("resolved")
+                except Exception:
+                    pass
+        if notify and notify_cb is not None:
+            for entry in added:
+                try:
+                    notify_cb(dict(entry.data))
+                    _log(f"direct approval card queued {entry.data.get('request_id')} for {session_key}")
+                except Exception:
+                    _log(f"direct approval notify failed for {session_key}:\n{traceback.format_exc()}")
+
+    def _sync_direct_approvals(self) -> None:
+        try:
+            from approval import gate
+
+            with gate._lock:
+                keys = set(gate._gateway_notify_cbs) | set(gate._gateway_queues)
+            for key in list(keys):
+                self._sync_direct_session(str(key), notify=True)
+        except Exception:
+            _log(f"direct approval sync failed:\n{traceback.format_exc()}")
+
+    def resolve_controller_approval(self, session_key: str, choice: str, request_id: str) -> int:
+        from approval import gate
+
+        if not request_id.startswith("controller-approval:"):
+            return 0
+        raw = request_id.split(":", 1)[1]
+        if not raw.isdigit():
+            return 0
+        aid = int(raw)
+        norm = str(choice or "").strip().lower()
+        decision = "approve" if norm in {"once", "approve", "always", "session"} else "deny"
+        try:
+            _controller_call("POST", f"/approvals/{aid}/{decision}", {})
+        except Exception as exc:
+            _log(f"controller approval decision #{aid} failed: {exc!r}")
+            return 0
+        removed = False
+        with gate._lock:
+            queue = gate._gateway_queues.get(session_key) or []
+            for entry in list(queue):
+                if str((entry.data or {}).get("request_id") or "") == request_id:
+                    queue.remove(entry)
+                    entry.result = choice
+                    entry.event.set()
+                    removed = True
+            if queue:
+                gate._gateway_queues[session_key] = queue
+            else:
+                gate._gateway_queues.pop(session_key, None)
+        _log(f"direct approval resolved #{aid} ({decision}) for {session_key}")
+        self._refresh_pending_approvals()
+        return 1 if removed else 0
 
     def decorate_status(self, service, room_id: str, result: dict) -> dict:
         with self._cards_lock:
@@ -439,10 +560,11 @@ class _Overseer:
         from gateway import hosted_rooms
         from tui_gateway.hosted_room_service import live_room_services
 
+        self._refresh_pending_approvals()
+        self._sync_direct_approvals()
         services = live_room_services()
         if not services:
             return
-        self._refresh_pending_approvals()
         active_rooms: set[tuple[str, str]] = set()
         for service in services:
             try:
@@ -797,11 +919,100 @@ class _Overseer:
             time.sleep(_POLL)
 
 
+class _ControllerApprovalEntry:
+    """Queue-compatible pending approval for controller-gated worker actions."""
+    def __init__(self, data: dict) -> None:
+        self.owner = None
+        self.controller_approval_id = data.get("controller_approval_id")
+        self.identity = "controller"
+        self.event = threading.Event()
+        self.data = dict(data)
+        self.card_deny_only = False
+        self.authority = {"approvers": ["*"]}
+        self.settle = None
+        self.observers = []
+        self.result = None
+        self.reason = None
+        self.cancelled = None
+        self.expired = False
+
+
+def _install_approval_bridge(handler: _Overseer) -> None:
+    """Expose controller approvals as native direct-chat approval cards."""
+    from approval import gate
+
+    gate._manager_overseer_handler = handler
+    if getattr(gate, "_manager_overseer_approval_patched", False):
+        return
+    original_list = gate.list_gateway_approvals
+    original_resolve = gate.resolve_gateway_approval
+    original_resolve_card = gate.resolve_gateway_approval_card
+
+    def list_gateway_approvals(session_key: str) -> list[dict]:
+        live_handler = getattr(gate, "_manager_overseer_handler", None)
+        if live_handler is not None:
+            try:
+                live_handler._sync_direct_session(str(session_key), notify=False)
+            except Exception:
+                _log(f"list approval sync failed:\n{traceback.format_exc()}")
+        return original_list(session_key)
+
+    def resolve_gateway_approval(session_key: str, choice: str, resolve_all: bool = False,
+                                 reason=None, request_id=None) -> int:
+        req = str(request_id or "")
+        if req.startswith("controller-approval:"):
+            live_handler = getattr(gate, "_manager_overseer_handler", None)
+            if live_handler is not None:
+                return live_handler.resolve_controller_approval(str(session_key), str(choice), req)
+        if resolve_all:
+            live_handler = getattr(gate, "_manager_overseer_handler", None)
+            count = 0
+            if live_handler is not None:
+                with gate._lock:
+                    entries = [e for e in (gate._gateway_queues.get(str(session_key)) or [])
+                               if getattr(e, "controller_approval_id", None) is not None]
+                for entry in entries:
+                    count += live_handler.resolve_controller_approval(
+                        str(session_key), str(choice), str((entry.data or {}).get("request_id") or ""))
+            return count + original_resolve(session_key, choice, resolve_all=True, reason=reason, request_id=None)
+        return original_resolve(session_key, choice, resolve_all=resolve_all, reason=reason, request_id=request_id)
+
+    def resolve_gateway_approval_card(session_key: str, choice: str, request_id: str, **kwargs) -> int:
+        req = str(request_id or "")
+        if req.startswith("controller-approval:"):
+            live_handler = getattr(gate, "_manager_overseer_handler", None)
+            if live_handler is not None:
+                return live_handler.resolve_controller_approval(str(session_key), str(choice), req)
+        return original_resolve_card(session_key, choice, request_id, **kwargs)
+
+    gate.list_gateway_approvals = list_gateway_approvals
+    gate.resolve_gateway_approval = resolve_gateway_approval
+    gate.resolve_gateway_approval_card = resolve_gateway_approval_card
+    # Some modules imported these functions by value before the plugin loaded.
+    for modname, attrs in (
+        ("gateway.session_pending_controls", (("list_gateway_approvals", list_gateway_approvals), ("resolve_gateway_approval", resolve_gateway_approval))),
+        ("gateway.relay.prompt_resolvers", (("resolve_gateway_approval_card", resolve_gateway_approval_card),)),
+    ):
+        try:
+            mod = importlib.import_module(modname)
+            for attr, fn in attrs:
+                if hasattr(mod, attr):
+                    setattr(mod, attr, fn)
+        except Exception:
+            pass
+    gate._manager_overseer_approval_patched = True
+    _log("direct-chat approval-card bridge installed")
+
+
 def _install_patches(handler: _Overseer) -> None:
     """Expose controller approvals as native app approval cards and route Allow/Deny clicks."""
     from tui_gateway.hosted_room_service import HostedRoomService
 
     HostedRoomService._manager_overseer_handler = handler
+    try:
+        _install_approval_bridge(handler)
+    except Exception:
+        _log(f"approval bridge install failed:\n{traceback.format_exc()}")
     if getattr(HostedRoomService, "_manager_overseer_patched", False):
         return
     original_status = HostedRoomService.status

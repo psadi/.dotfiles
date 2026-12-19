@@ -6,7 +6,7 @@ source of truth; the flat files in `k8s/` are mirrors for reference.
 ## Runtime layout
 
 - `chief` — headless Hermes v1.0.5 gateway (Telegram + Webapp + API server + hosted rooms + push + approval cards). Its tool-less default profile relays to the Secretary worker and is displayed as **Secretary**; `manager` bridge profile relays to the Manager worker; `coder` relays to Coder. Holds the Webapp connection registry (`/opt/data/gateway-connections.json`), controller token and Telegram bot. No Composio config/tokens.
-- `controller` — always-on **controller + scale-to-zero runner** (`src/controller-server.py`) on `:8080`: approvals/todos/audit/dispatch API plus `/runner/<role>/...` proxy. On a request it scales the target worker deployment `0→1`, waits for real Hermes `/health` over worker TLS `:8443`, proxies the request, tracks in-flight calls, and scales the deployment back to `0` after `RUNNER_IDLE_SECONDS` (default `600`) with no active request and no pending approval for that role. A namespaced ServiceAccount `agent-runner` can only `get/patch/update` deployments `secretary`, `manager`, `coder`. The reaper also adopts workers started outside the runner (for example by backup) so they return to zero after the normal idle grace period.
+- `controller` — always-on **controller + scale-to-zero runner** (`src/controller-server.py`) on `:8080`: approvals/todos/audit/dispatch API plus `/runner/<role>/...` proxy. On a request it scales the target worker deployment `0→1`, waits for real Hermes `/health` over worker TLS `:8443`, proxies the request, tracks in-flight calls, and scales the deployment back to `0` after `RUNNER_IDLE_SECONDS` (default `600`) with no active request and no pending approval for that role. `RUNNER_WARM_ROLES` (comma-separated role names, default empty) keeps named roles at `1` and out of idle scale-down, e.g. `secretary`; all workers stay scale-to-zero by default. A namespaced ServiceAccount `agent-runner` can only `get/patch/update` deployments `secretary`, `manager`, `coder`. The reaper also adopts workers started outside the runner (for example by backup) so they return to zero after the normal idle grace period.
 - `secretary` worker pod (scales to `0` when idle) — role **Secretary**: own PVC, Claude Haiku fallback `gpt-5.6-luna`, **sole Composio holder** limited to Gmail + Calendar + todos (`todo` toolset); no terminal/file/web/GitHub; all writes approval-gated. Displayed as **Secretary** through Chief's tool-less default profile relay.
 - `manager` worker pod (scales to `0` when idle) — role **Manager**: own PVC, GLM-5.3 fallback `deepseek-v4.1-flash`, read-only GitHub MCP + web + todo/memory/skills; project planning, research, Coder oversight, no terminal or private mail. Displayed as **Manager** through Chief's `manager` bridge profile.
 - `coder` worker pod (scales to `0` when idle) — own PVCs (`coder-data`, `coder-workspaces` at `/workspace`), local image
@@ -75,10 +75,13 @@ NetworkPolicy ingress is restricted to:
   `APPROVAL_WAIT_SECONDS`, default 180s; hook config timeout 220s) for decisions instead of
   immediately ending the turn. Chief's `manager-overseer` plugin exposes pending controller
   approvals as native room approval cards (`Allow once` / `Deny`) in `driver_status.pending_actions`,
-  mapping clicks on `groups.approve` to the controller approve/deny endpoints (the controller token
-  is readable at `/opt/data/plugin-data/manager-overseer/controller.token`). Clicking Allow on an
-  idle-room approval also starts a Coder turn to retry the gated command. Short chat replies
-  (`yes`/`no`, `approve #9`/`deny #9`) work as a fallback; `agentctl` remains an outside-chat fallback.
+  mapping clicks on `groups.approve` to the controller approve/deny endpoints. It also patches
+  `approval.gate` to inject matching controller approvals into active direct-chat sessions as native
+  approval requests and resolve card choices through the controller (Secretary default profile,
+  `manager`, `coder`). The controller token is readable at
+  `/opt/data/plugin-data/manager-overseer/controller.token`. Clicking Allow on an idle-room approval
+  also starts a Coder turn to retry the gated command. Short chat replies (`yes`/`no`, `approve #9`/`deny #9`)
+  work as a fallback; `agentctl` remains an outside-chat fallback.
 - Coder's Chief bridge profile sets `model.streaming: false` for the worker API call, so the
   worker's API server enters Hermes `unattended_mode: deny` and blocks flagged terminal commands
   immediately instead of trying to send an approval prompt that no client can answer (which would
@@ -88,6 +91,10 @@ NetworkPolicy ingress is restricted to:
   `git send-email`; same controller approval flow.
 - Hooks read the controller token from the mounted `controller-auth` secret at
   `/etc/controller-auth/AGENT_TOKEN`; controller pod is NetworkPolicy-accessible from secretary/coder.
+- **Token controls:** worker and Chief configs set `auxiliary.title_generation.model_upgrade_enabled: false`
+  (keep instant derived titles, no extra title LLM call) and `auxiliary.background_review.enabled: false`
+  (skip automatic post-turn skill/memory review forks), avoiding hidden token spend; tool search
+  deferral keeps non-core schemas out of the prompt.
 
 ## Secrets / host files (not committed)
 
@@ -98,6 +105,10 @@ NetworkPolicy ingress is restricted to:
   `manager`, and `coder` service DNS names in namespace `hermes`.
   Installed into ConfigMap `hermes-roomlink-ca` and Secret `hermes-roomlink-tls`. All agent pods trust it via `SSL_CERT_FILE=/etc/hermes-tls/ca.crt`.
 - `~/.config/hermes/github.env` — GitHub token for the `github-env` secret.
+- `~/.config/hermes/backup-gpg-public.asc`, `backup-gpg-recipient`, and `gnupg/` — public-only
+  GPG keyring/fingerprint used by the daily encrypted backup; `backup-private-key.asc` and
+  `backup-passphrase` are the passphrase-protected recovery key material — copy both off-host now;
+  without them encrypted backups cannot be restored after host loss.
 - Secrets in namespace `hermes`: `hermes-env`, `github-env`, `controller-auth`,
   `secretary-runtime`, `manager-runtime`, `coder-runtime`,
   `hermes-roomlink-tls`.
@@ -144,12 +155,15 @@ docker save local/agent-coder:0.2 | ~/.local/bin/k3s ctr \
 ```
 
 Backups: `~/.dotfiles/stacks/hermes/src/hermes-backup` streams tar.gz copies of every
-PVC to `~/hermes-cluster-backups/<timestamp>/` (restore by scaling the owning deployment down and
-untarring into the mounted PVC directory / recreating the pod). When a worker is scaled to `0`, the
-script scales its deployment to `1`, waits for pod `Ready` (real Hermes `/health` via the sidecar),
-copies the PVC, and lets the controller/runner adopt the worker and return it to `0` after the
-normal idle grace period. Archives older than 14 days are pruned automatically. Install/enable the
-daily 03:30 timer:
+PVC and encrypts each with the backup GPG public key, writing `~/hermes-cluster-backups/<timestamp>/<label>.tar.gz.gpg`
+(no plaintext tar is kept). When a worker is scaled to `0`, the script scales its deployment to `1`,
+waits for pod `Ready` (real Hermes `/health` via the sidecar), copies the PVC, and lets the
+controller/runner adopt the worker and return it to `0` after the normal idle grace period. Archives
+older than 14 days are pruned automatically. To restore, decrypt into a temporary GNUPGHOME containing
+`backup-private-key.asc` with `--pinentry-mode loopback --passphrase-file ~/.config/hermes/backup-passphrase`,
+e.g. `gpg --homedir <tmp> --batch --pinentry-mode loopback --passphrase-file ~/.config/hermes/backup-passphrase --decrypt controller-data.tar.gz.gpg | tar tzf -`,
+then scale the owning deployment down and untar into the mounted PVC directory / recreate the pod.
+Install/enable the daily 03:30 timer:
 
 ```bash
 cp ~/.dotfiles/stacks/hermes/units/hermes-backup.{service,timer} ~/.config/systemd/user/

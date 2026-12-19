@@ -56,6 +56,7 @@ spec:
             - {name: WORKER_CA_PATH, value: /etc/hermes-tls/ca.crt}
             - {name: RUNNER_IDLE_SECONDS, value: "600"}
             - {name: RUNNER_NAMESPACE, value: hermes}
+            - {name: RUNNER_WARM_ROLES, value: ""}
           ports: [{name: http, containerPort: 8080}]
           resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: 400m, memory: 512Mi}}
           securityContext: {allowPrivilegeEscalation: false, seccompProfile: {type: RuntimeDefault}}

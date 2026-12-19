@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
-# Snapshot every Hermes PVC via kubectl exec tar into a local backup directory.
+# Snapshot every Hermes PVC via kubectl exec tar and encrypt with the backup GPG public key.
 # Usage: hermes-backup [dest-dir]
+# Archives are written as <label>.tar.gz.gpg; decryption requires the private key + passphrase.
 set -euo pipefail
 export KUBECONFIG="${KUBECONFIG:-$HOME/.kube/k3s.yaml}"
 DEST="${1:-$HOME/hermes-cluster-backups/$(date +%Y%m%d-%H%M%S)}"
 mkdir -p "$DEST"
 chmod 700 "$DEST"
+GPG_HOME="${HERMES_BACKUP_GNUPGHOME:-$HOME/.config/hermes/gnupg}"
+RECIPIENT_FILE="${HERMES_BACKUP_GPG_RECIPIENT_FILE:-$HOME/.config/hermes/backup-gpg-recipient}"
+RECIPIENT="${HERMES_BACKUP_GPG_RECIPIENT:-$(cat "$RECIPIENT_FILE" 2>/dev/null || true)}"
+if [ -z "$RECIPIENT" ] || [ ! -d "$GPG_HOME" ] || ! command -v gpg >/dev/null 2>&1; then
+  echo "encrypted backup setup missing (need gpg + $GPG_HOME + recipient $RECIPIENT_FILE)" >&2
+  exit 1
+fi
 
 ensure_pod() {
   local app="$1"
@@ -35,14 +43,17 @@ backup_pod() {
   local pod
   pod=$(ensure_pod "$app")
   if [ -z "$pod" ]; then echo "skip $label: no pod" >&2; return 0; fi
-  echo "backing up $label from $pod:$path -> $DEST/$label.tar.gz"
+  local out="$DEST/$label.tar.gz.gpg"
+  echo "backing up $label from $pod:$path -> $out"
   # A live SQLite/socket tree can make tar exit 1 ("file changed as we read it");
-  # keep the archive as long as it was actually written.
-  if ! kubectl -n hermes exec "$pod" -c "$container" -- tar czf - -C "$path" . > "$DEST/$label.tar.gz"; then
-    if [ ! -s "$DEST/$label.tar.gz" ]; then
-      echo "backup failed for $label" >&2
-      return 1
-    fi
+  # keep the encrypted archive as long as it was actually written.
+  local status=0
+  kubectl -n hermes exec "$pod" -c "$container" -- tar czf - -C "$path" . \
+    | gpg --homedir "$GPG_HOME" --batch --yes --trust-model always --encrypt --recipient "$RECIPIENT" --output "$out" \
+    || status=$?
+  if [ "$status" -ne 0 ] && [ ! -s "$out" ]; then
+    echo "backup failed for $label (gpg/tar status $status)" >&2
+    return 1
   fi
 }
 

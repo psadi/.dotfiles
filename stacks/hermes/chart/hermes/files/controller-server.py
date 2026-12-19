@@ -62,6 +62,11 @@ _STATE = {
     for role in ROLES
 }
 
+WARM_ROLES = {
+    r.strip() for r in os.environ.get("RUNNER_WARM_ROLES", "").split(",")
+    if r.strip() in ROLES
+}
+
 
 def now():
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
@@ -235,6 +240,8 @@ def _idle_reaper():
             print(f"runner: reconcile failed: {exc}", flush=True)
         time.sleep(15)
         for role in list(ROLES):
+            if role in WARM_ROLES:
+                continue
             with _STATE_LOCK:
                 st = _STATE[role]
                 active, last_used, ready = st["active"], st["last_used"], st["ready"]
@@ -257,6 +264,21 @@ def _idle_reaper():
                     _audit_event("runner", "scale_down", role)
                 except Exception as exc:
                     print(f"runner: scale down {role} failed: {exc}", flush=True)
+
+
+def _warm_keeper():
+    while True:
+        for role in sorted(WARM_ROLES):
+            try:
+                replicas = _deployment_replicas(role)
+                if replicas is None:
+                    continue
+                if replicas == 0 or not _worker_health(role):
+                    if ensure_ready(role):
+                        print(f"runner: warm {role} ready", flush=True)
+            except Exception as exc:
+                print(f"runner: warm keeper {role} failed: {exc}", flush=True)
+        time.sleep(15)
 
 
 class H(BaseHTTPRequestHandler):
@@ -340,7 +362,7 @@ class H(BaseHTTPRequestHandler):
             replicas = {role: _deployment_replicas(role) for role in ROLES}
             return self._send(
                 200,
-                {"roles": state, "replicas": replicas, "idle_seconds": IDLE_SECONDS},
+                {"roles": state, "replicas": replicas, "idle_seconds": IDLE_SECONDS, "warm_roles": sorted(WARM_ROLES)},
             )
         if self.path.startswith("/runner/"):
             return self._handle_runner("GET")
@@ -473,5 +495,7 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     threading.Thread(target=_idle_reaper, daemon=True, name="runner-idle-reaper").start()
-    print(f"controller+runner listening on :8080; idle={IDLE_SECONDS}s", flush=True)
+    if WARM_ROLES:
+        threading.Thread(target=_warm_keeper, daemon=True, name="runner-warm-keeper").start()
+    print(f"controller+runner listening on :8080; idle={IDLE_SECONDS}s; warm={sorted(WARM_ROLES)}", flush=True)
     ThreadingHTTPServer(("0.0.0.0", 8080), H).serve_forever()
