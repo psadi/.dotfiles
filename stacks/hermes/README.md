@@ -87,9 +87,11 @@ NetworkPolicy ingress is restricted to:
   worker's API server enters Hermes `unattended_mode: deny` and blocks flagged terminal commands
   immediately instead of trying to send an approval prompt that no client can answer (which would
   otherwise hold the turn for the 300s timeout).
-- Coder pod runs a fail-closed `pre_tool_call` hook on terminal commands matching `git push`,
-  `gh repo create/delete/edit`, `gh pr create/merge`, `gh release create`, `gh api` writes, or
-  `git send-email`; same controller approval flow.
+- Coder pod runs a fail-closed `pre_tool_call` hook on terminal commands that need authorization:
+  `gh repo create/delete/edit`, `gh pr merge/close/reopen/edit`, `gh release create/delete/edit`,
+  `gh api` writes, `git send-email`, and `git push` to `main`/`master`, tags/version tags, or
+  `--all/--mirror/--tags`. Routine feature-branch pushes and `gh pr create` pass without approval;
+  merges and releases still require explicit Allow once / Deny approval (or chat yes/no), consumed once.
 - Hooks read the controller token from the mounted `controller-auth` secret at
   `/etc/controller-auth/AGENT_TOKEN`; controller pod is NetworkPolicy-accessible from secretary/coder.
 - **Token controls / learning:** all configs set `auxiliary.title_generation.model_upgrade_enabled: false`

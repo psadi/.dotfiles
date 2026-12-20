@@ -6,8 +6,9 @@ Usage (from a Hermes profile config):
 
 Manager: read-only Composio actions pass; any other Composio action is hard-blocked
 until a matching approval exists in the cluster controller (POST /approvals/request).
-Coder: GitHub mutation commands (git push, gh repo create, gh api writes, ...) are
-hard-blocked until approved the same way.
+Coder: routine feature-branch pushes and PR creation are allowed; protected-branch/tag pushes,
+PR merges, releases, repo/admin mutations and other GitHub write commands are hard-blocked
+until approved the same way.
 
 A blocked tool call prints Hermes's hook JSON:
     {"action": "block", "message": "..."}
@@ -63,13 +64,40 @@ READ_SLUG_PREFIXES = (
 )
 
 GITHUB_WRITE_PATTERNS = (
-    re.compile(r"\bgit\s+push\b", re.I),
     re.compile(r"\bgh\s+repo\s+(create|delete|edit|rename|archive)\b", re.I),
-    re.compile(r"\bgh\s+pr\s+(create|merge|close|reopen|edit)\b", re.I),
+    re.compile(r"\bgh\s+pr\s+(merge|close|reopen|edit)\b", re.I),
     re.compile(r"\bgh\s+release\s+(create|delete|edit)\b", re.I),
-    re.compile(r"\bgh\s+api\b.*(-X|--method)\s*(POST|PUT|PATCH|DELETE)\b", re.I),
+    re.compile(r"\bgh\s+api\b.*(?:-X\s*|--method[=\s]+)(POST|PUT|PATCH|DELETE)\b", re.I),
     re.compile(r"\bgit\s+send-email\b", re.I),
 )
+
+
+def git_push_needs_approval(command: str) -> bool:
+    """Feature-branch pushes are routine; protected branches, tags and bulk pushes need approval."""
+    for match in re.finditer(r"\bgit\s+push\b([^;&|\n]*)", command, re.I):
+        args = match.group(1)
+        if re.search(r"--(?:all|mirror|tags|follow-tags)\b", args, re.I):
+            return True
+        if re.search(r"(?:^|\s|:)(?:refs/heads/)?(?:main|master)(?=\s|$|:)", args, re.I):
+            return True
+        if re.search(r"(?:^|\s|:)refs/tags/", args, re.I):
+            return True
+        if re.search(r"(?:^|\s|:)v\d+(?:\.\d+)*(?:[-+][A-Za-z0-9.-]+)?(?=\s|$)", args, re.I):
+            return True
+        if re.search(r"(?:^|\s)tag\s+v?\d", args, re.I):
+            return True
+    return False
+
+
+def coder_command_needs_approval(command: str) -> tuple[bool, str]:
+    canonical = canonical_command(command)
+    combined = command + "\n" + canonical
+    if git_push_needs_approval(combined):
+        return True, "git push to protected branch/tag"
+    for pattern in GITHUB_WRITE_PATTERNS:
+        if pattern.search(command) or pattern.search(canonical):
+            return True, pattern.pattern
+    return False, ""
 
 
 def read_token() -> str:
@@ -308,8 +336,9 @@ def coder_check(calls: list[dict]) -> None:
         if name in ("terminal", "shell", "run_command"):
             command = str(args.get("command") or args.get("cmd") or "")
             canonical = canonical_command(command)
-            if any(p.search(command) or p.search(canonical) for p in GITHUB_WRITE_PATTERNS):
-                risky.append({"name": name, "arguments": args, "command": command, "canonical": canonical})
+            needs, reason = coder_command_needs_approval(command)
+            if needs:
+                risky.append({"name": name, "arguments": args, "command": command, "canonical": canonical, "reason": reason})
     if not risky:
         allow()
     commands = "\n".join(r["command"] for r in risky)[:1500]
@@ -320,7 +349,7 @@ def coder_check(calls: list[dict]) -> None:
         if not answer.get("allowed") and answer.get("status", "pending") == "pending":
             answer = wait_for_approval(answer, "coder", label[:200], commands, fp)
     except Exception as exc:
-        block(f"APPROVAL_SERVICE_UNAVAILABLE: {exc}. Action blocked; no GitHub write was executed.")
+        block(f"APPROVAL_SERVICE_UNAVAILABLE: {exc}. Action blocked; no gated GitHub action was executed.")
     aid = answer.get("id")
     if answer.get("allowed"):
         allow()
@@ -334,7 +363,7 @@ def coder_check(calls: list[dict]) -> None:
             f"Proposed command: {risky[0]['command'][:300]}"
         )
     block(
-        f"APPROVAL_REQUIRED #{aid}: GitHub push/create-repo action needs explicit human approval. "
+        f"APPROVAL_REQUIRED #{aid}: GitHub merge/release/protected-branch or admin action needs explicit human approval. "
         f"Do not retry the exact command until the human approves approval #{aid} in the app "
         f"(Allow/Deny card) or replies yes/no in chat. Proposed command: {risky[0]['command'][:300]}"
     )
