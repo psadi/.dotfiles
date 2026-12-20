@@ -6,10 +6,10 @@ finishes, regardless of where Manager sits in the roster. This Chief-only plugin
 hosted rooms from inside the gateway process and appends *uncommitted* Manager
 ``message.member`` events to the room log:
 
-- one immediate acknowledgement when a new user message starts a discussion, promising findings,
-  effort and the HITL approval gate;
-- one consolidated final summary (pending approvals / action needed) when the discussion settles.
-  No progress heartbeats or repeated "still working" messages.
+- one acknowledgement only when work is still running after the grace delay, promising findings,
+  effort and the HITL approval gate (quick replies get no acknowledgement);
+- one consolidated action-needed summary only if the settled discussion actually has pending
+  approvals or asks from the member replies. No progress heartbeats or repeated "still working" messages.
 
 Uncommitted member events are rendered by the apps but ignored by the Discussion planner
 (only messages referenced by ``turn.settled`` enter the model transcript), so they never
@@ -35,6 +35,8 @@ from pathlib import Path
 _STARTED = False
 _LOCK = threading.Lock()
 _POLL = float(os.environ.get("HERMES_MANAGER_OVERSEER_POLL", "5"))
+# Only post an acknowledgement when work is still running after this grace period.
+_ACK_DELAY = float(os.environ.get("HERMES_MANAGER_OVERSEER_ACK_DELAY", "60"))
 # Milestone-based heartbeats instead of a fixed ticker: first update after 2m, then
 # 5m, 10m, 20m, 30m, 45m, 60m, then every 15m. One message per crossed milestone.
 _THRESHOLDS = (120, 300, 600, 1200, 1800, 2700, 3600)
@@ -667,10 +669,11 @@ class _Overseer:
         key = (str(placement), room_id)
         state = self._seen.get(key)
         if state is None:
-            state = {"discussion_id": discussion_id, "last_progress": 0.0, "active": False}
+            state = {"discussion_id": discussion_id, "last_progress": 0.0, "active": False, "started_at": time.time(), "finalized": False}
             self._seen[key] = state
         elif state.get("discussion_id") != discussion_id:
-            state.update({"discussion_id": discussion_id, "last_progress": 0.0, "active": False})
+            state.update({"discussion_id": discussion_id, "last_progress": 0.0, "active": False, "started_at": time.time(), "finalized": False})
+        state.setdefault("started_at", time.time())
         discussion_events = [
             event for event in events
             if (event.get("payload") or {}).get("discussion_event_id") == discussion_id
@@ -688,6 +691,9 @@ class _Overseer:
         )
         if terminal:
             state["active"] = False
+            if state.get("finalized"):
+                return
+            state["finalized"] = True
             self._final_summary(
                 store, placement, room, members, manager, discussion_id, thread_id, source_seq,
                 events=events, discussion_events=discussion_events,
@@ -715,7 +721,8 @@ class _Overseer:
         active_id = str(active_member.get("member_id")) if active_member is not None else ""
         active_name = self._member_name(members, active_id) if active_id else ""
 
-        if not has_ack and not is_scheduled:
+        elapsed = time.time() - float(state.get("started_at") or time.time())
+        if not has_ack and not is_scheduled and elapsed >= _ACK_DELAY:
             if active_member is not None and active_id != manager_id:
                 text = f"On it — {active_name} is checking now. I'll share the outcome and anything that needs your OK."
             elif active_member is not None:
@@ -857,15 +864,15 @@ class _Overseer:
                 cleaned = re.sub(r"@[A-Za-z0-9][A-Za-z0-9._:-]*", "", line).strip()
                 if cleaned:
                     action_lines.append(cleaned[:220])
+        if not pending_ids and not action_lines:
+            return
         lines = ["Action needed from you:"]
         if pending_ids:
             for approval_id in pending_ids:
                 lines.append(f"- Approval #{approval_id} — use the Allow once / Deny card above.")
-        elif action_lines:
+        else:
             for line in action_lines[:2]:
                 lines.append(f"- {line}")
-        else:
-            lines = ["Done — nothing needed from you right now."]
         text = "\n".join(lines)[:600]
         self._append(
             store, placement, room, members, manager, discussion_id, thread_id, source_seq,
