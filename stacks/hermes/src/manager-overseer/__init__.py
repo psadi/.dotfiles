@@ -91,6 +91,50 @@ def _elapsed(seconds: float) -> str:
     return f"{hours}h {minutes:02d}m"
 
 
+_APPROVE_WORDS = frozenset({
+    "yes", "y", "yep", "yeah", "approve", "approved", "allow", "ok", "okay",
+    "sure", "proceed", "go ahead", "do it", "lgtm",
+})
+_DENY_WORDS = frozenset({
+    "no", "n", "nope", "deny", "denied", "reject", "cancel", "stop",
+    "do not", "don't", "dont",
+})
+
+
+def _parse_approval_decision(text: str) -> tuple[str | None, str | None]:
+    """Parse only explicit/standalone approval replies, never ordinary sentences.
+
+    Returns ``(decision, explicit_id)`` where decision is ``'approve'``, ``'deny'``, or None.
+    Supports: yes/no/approve/deny/ok/proceed; optional ``#id``; and explicit commands like
+    ``approve #9``, ``deny 9``, ``#9 yes``. A sentence containing those words is ignored.
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return None, None
+    clean = re.sub(r"^(?:\s*@[A-Za-z0-9_.-]+[\s,:]*)+", "", raw.lower()).strip()
+    clean = re.sub(r"\s+", " ", clean).strip(" .!?")
+    if not clean or len(clean) > 64:
+        return None, None
+    words = sorted(_APPROVE_WORDS | _DENY_WORDS, key=len, reverse=True)
+    word_alt = "|".join(re.escape(w) for w in words)
+    # Optional decision word before/after an explicit numeric approval id.
+    m = re.fullmatch(
+        rf"(?:(?P<pre>{word_alt})\s+)?(?:approval\s*)?#?(?P<id>\d+)"
+        rf"(?:\s+(?P<post>{word_alt}))?",
+        clean,
+    )
+    if m:
+        word = m.group("pre") or m.group("post")
+        if not word:
+            return None, None
+        return ("deny" if word in _DENY_WORDS else "approve"), m.group("id")
+    if clean in _DENY_WORDS:
+        return "deny", None
+    if clean in _APPROVE_WORDS:
+        return "approve", None
+    return None, None
+
+
 def _is_overseer_event(event: dict) -> bool:
     if event.get("kind") != "message.member":
         return False
@@ -700,21 +744,13 @@ class _Overseer:
         if str((user_event.get("actor") or {}).get("id") or "").startswith("cron"):
             return False
         text = str((user_event.get("payload") or {}).get("text") or "").strip()
-        if not text or len(text) > 120:
-            return False
         try:
             created = float(user_event.get("created_at") or 0)
         except Exception:
             created = 0.0
         if created and time.time() - created > 600:
             return False
-        lower = text.lower()
-        explicit = re.search(r"(?:approval\s*#?|#|approve\s+|deny\s+)(\d+)", lower)
-        deny = re.search(r"\b(no|nope|deny|denied|reject|cancel|stop|don't|do not)\b", lower)
-        approve = re.search(
-            r"\b(yes|yep|yeah|approve|approved|ok|okay|allow|proceed|go ahead|lgtm|do it|push)\b", lower
-        )
-        decision = "deny" if deny else ("approve" if approve else None)
+        decision, explicit_id = _parse_approval_decision(text)
         if decision is None:
             return False
         try:
@@ -726,24 +762,12 @@ class _Overseer:
             str(row.get("id")): row for row in pending if isinstance(row, dict) and row.get("status") == "pending"
         }
         if not pending_map:
-            reference = f"Approval #{explicit.group(1)}" if explicit is not None else "That earlier item"
-            self._append(
-                store, placement, room, members, manager, discussion_id, thread_id, source_seq,
-                event_id=decision_id,
-                task_id=f"overseer-decision:{self._digest(room_id, discussion_id)[:24]}",
-                text=f"{reference} is not pending — it was already handled. Nothing needed from you right now.",
-            )
-            return True
-        if explicit is not None:
-            if explicit.group(1) not in pending_map:
-                self._append(
-                    store, placement, room, members, manager, discussion_id, thread_id, source_seq,
-                    event_id=decision_id,
-                    task_id=f"overseer-decision:{self._digest(room_id, discussion_id)[:24]}",
-                    text=f"Approval #{explicit.group(1)} is not pending — it may already be decided. Nothing changed.",
-                )
-                return True
-            targets = [pending_map[explicit.group(1)]]
+            # Normal chat while no approval is pending: let Manager respond, never inject a fake message.
+            return False
+        if explicit_id is not None:
+            if explicit_id not in pending_map:
+                return False
+            targets = [pending_map[explicit_id]]
         elif len(pending_map) == 1:
             targets = list(pending_map.values())
         else:
