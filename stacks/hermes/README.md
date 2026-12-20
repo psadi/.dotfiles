@@ -92,10 +92,14 @@ NetworkPolicy ingress is restricted to:
   `git send-email`; same controller approval flow.
 - Hooks read the controller token from the mounted `controller-auth` secret at
   `/etc/controller-auth/AGENT_TOKEN`; controller pod is NetworkPolicy-accessible from secretary/coder.
-- **Token controls:** worker and Chief configs set `auxiliary.title_generation.model_upgrade_enabled: false`
-  (keep instant derived titles, no extra title LLM call) and `auxiliary.background_review.enabled: false`
-  (skip automatic post-turn skill/memory review forks), avoiding hidden token spend; tool search
-  deferral keeps non-core schemas out of the prompt.
+- **Token controls / learning:** all configs set `auxiliary.title_generation.model_upgrade_enabled: false`
+  (keep instant derived titles, no extra title LLM call). Chief root and bridge profiles keep
+  `auxiliary.background_review.enabled: false` so they don't duplicate reviews; worker PVC configs
+  enable background review routed to discounted models different from the worker's main model
+  (Secretary/Manager → `opencode-go/deepseek-v4.1-flash`; Coder → `opencode-go/glm-5.3`) with
+  `max_input_tokens: 50000`. A routed review uses Hermes's compact history digest instead of replaying
+  the full context, and the input budget bounds the review loop; tool search deferral keeps non-core
+  schemas out of the normal prompt.
 
 ## Secrets / host files (not committed)
 
