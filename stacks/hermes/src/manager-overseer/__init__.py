@@ -713,6 +713,17 @@ class _Overseer:
             )
             for event in discussion_events
         )
+        committed_ids = {
+            str((event.get("payload") or {}).get("message_event_id") or "")
+            for event in discussion_events
+            if event.get("kind") == "turn.settled"
+            and (event.get("payload") or {}).get("passed") is False
+        }
+        has_reply = any(
+            event.get("kind") == "message.member"
+            and str(event.get("event_id") or "") in committed_ids
+            for event in discussion_events
+        )
         is_scheduled = str((latest.get("actor") or {}).get("id") or "").startswith("cron")
         active_member = next(
             (item for item in activity if item.get("status") == "running"),
@@ -722,7 +733,7 @@ class _Overseer:
         active_name = self._member_name(members, active_id) if active_id else ""
 
         elapsed = time.time() - float(state.get("started_at") or time.time())
-        if not has_ack and not is_scheduled and elapsed >= _ACK_DELAY:
+        if not has_ack and not has_reply and not is_scheduled and elapsed >= _ACK_DELAY:
             if active_member is not None and active_id != manager_id:
                 text = f"On it — {active_name} is checking now. I'll share the outcome and anything that needs your OK."
             elif active_member is not None:
@@ -855,6 +866,7 @@ class _Overseer:
         )
         if member_messages and not pending_ids:
             latest_committed = member_messages[-1]
+            latest_actor = str((latest_committed.get("actor") or {}).get("id") or "")
             for raw_line in str((latest_committed.get("payload") or {}).get("text") or "").splitlines():
                 line = " ".join(raw_line.split())
                 if not action_re.search(line):
@@ -862,8 +874,11 @@ class _Overseer:
                 if re.search(r"#\d+|\bapproval\b|\bagentctl\b|\bPR\b|\bCI\b", line):
                     continue
                 cleaned = re.sub(r"@[A-Za-z0-9][A-Za-z0-9._:-]*", "", line).strip()
+                cleaned = re.sub(r"(?i)^action needed from you\s*[:—-]\s*", "", cleaned).strip()
                 if cleaned:
                     action_lines.append(cleaned[:220])
+            if latest_actor == str(manager.get("member_id")) and action_lines:
+                return
         if not pending_ids and not action_lines:
             return
         lines = ["Action needed from you:"]

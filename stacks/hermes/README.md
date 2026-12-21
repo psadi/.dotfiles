@@ -53,8 +53,8 @@ Each worker is a full Hermes gateway, not just a task wrapper:
   Manager and at least one other bot, it appends only meaningful Manager messages: no acknowledgement
   for quick replies, one acknowledgement only after work has been running longer than
   `HERMES_MANAGER_OVERSEER_ACK_DELAY` (default 60s), and a final `Action needed from you:` summary only
-  when the settled discussion actually has pending approvals or asks (no "Done" no-op messages). No
-  periodic "still working" heartbeats. These are display-only `message.member` events (not referenced
+  when the settled discussion actually has pending approvals or asks (no "Done" no-op messages); no
+  acknowledgement is posted after a member has already delivered a real reply. No periodic "still working" heartbeats. These are display-only `message.member` events (not referenced
   by `turn.settled`), so the apps render them as Manager messages while the Discussion planner
   ignores them and continues scheduling normally.
 - Unused bundled channel plugins are disabled on Chief and workers (`platforms/whatsapp`,
