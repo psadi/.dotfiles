@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Read-only stdio MCP server exposing the Hermes Kanban board to OpenCode."""
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+from pathlib import Path
+
+from mcp.server.fastmcp import FastMCP
+
+WRAPPER = Path.home() / ".local/bin" / "hermes-kanban"
+_TASK_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+mcp = FastMCP("hermes-kanban")
+
+
+def _run(args: list[str]) -> str:
+    try:
+        proc = subprocess.run(
+            [str(WRAPPER), *args],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except Exception as exc:  # pragma: no cover - defensive
+        return f"Hermes Kanban error: {exc}"
+    out = (proc.stdout + proc.stderr).strip()
+    if proc.returncode != 0:
+        return f"Hermes Kanban error (exit {proc.returncode}): {out}"
+    return out or "[]"
+
+
+@mcp.tool()
+def kanban_list(
+    tenant: str | None = None,
+    assignee: str | None = None,
+    status: str | None = None,
+    include_archived: bool = False,
+) -> str:
+    """List Hermes Kanban task summaries as JSON.
+
+    tenant: project slug (e.g. dotfiles, hermes, personal)
+    assignee: opencode (coding tasks) or me (personal todos)
+    status: triage|todo|scheduled|ready|running|blocked|review|done
+    """
+    args = ["list", "--json"]
+    if tenant:
+        args += ["--tenant", tenant]
+    if assignee:
+        args += ["--assignee", assignee]
+    if status:
+        args += ["--status", status]
+    if include_archived:
+        args.append("--archived")
+    return _run(args)
+
+
+@mcp.tool()
+def kanban_show(task_id: str) -> str:
+    """Show a Hermes Kanban task with its body, comments, events, links and runs as JSON."""
+    if not _TASK_ID_RE.match(task_id):
+        return f"Invalid task id: {task_id!r}"
+    return _run(["show", task_id, "--json"])
+
+
+@mcp.tool()
+def kanban_boards() -> str:
+    """List Hermes Kanban boards as JSON."""
+    return _run(["boards", "list", "--json"])
+
+
+@mcp.tool()
+def kanban_stats() -> str:
+    """Show Hermes Kanban task counts by status and assignee as JSON."""
+    return _run(["stats", "--json"])
+
+
+if __name__ == "__main__":
+    mcp.run()

@@ -31,5 +31,12 @@
         "baseURL": "https://opencode.ai/zen/go/v1"
       }
     }
+  },
+  "mcp": {
+    "hermes-kanban": {
+      "type": "local",
+      "command": ["/home/adithyaps/.local/bin/hermes-kanban-mcp"],
+      "enabled": true
+    }
   }
 }

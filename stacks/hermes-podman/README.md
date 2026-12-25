@@ -23,3 +23,13 @@ systemctl --user restart hermes.service
 Decrypt with `~/.config/hermes/backup-private-key.asc` + `backup-passphrase` (use a temporary GNUPGHOME), stop `hermes.service`, extract into `~/hermes-data`, run `podman unshare chown -R 1000:1000 ~/hermes-data`, then start `hermes.service`.
 
 Old k3s manifests, worker SOULs, units, and pre-migration backups are retained under `/mnt/vol-1/hermes-k8s-archive/20261225/` and `/mnt/vol-1/hermes-backups/pre-podman-20261225/`.
+
+## Task board (Hermes Kanban)
+
+- Hermes Telegram can create/read project tasks via the enabled `kanban` toolset (dispatcher disabled; no Hermes worker spawn).
+- Convention: `tenant` = project slug (`dotfiles`, `hermes`, `personal`, ...); `assignee=opencode` for coding tasks, `assignee=me` for personal todos.
+- Live DB: `/opt/data/kanban.db` inside the container → host path `/home/adithyaps/hermes-data/kanban.db` (rootless Podman ownership: not directly host-readable by design).
+- Read-only host CLI wrapper: `~/.local/bin/hermes-kanban` (e.g. `hermes-kanban list --tenant dotfiles --assignee opencode --status ready --json`).
+- Read-only MCP server for OpenCode: `~/.local/bin/hermes-kanban-mcp`, registered in `~/.config/opencode/opencode.jsonc` as `hermes-kanban` (tools: `kanban_list`, `kanban_show`, `kanban_boards`, `kanban_stats`).
+- OpenCode skill: `~/.config/opencode/skills/hermes-kanban/SKILL.md`.
+- GitHub issue filing: authorize GitHub in Composio (or add a GitHub MCP server) before using; approval gating still requires explicit confirmation.

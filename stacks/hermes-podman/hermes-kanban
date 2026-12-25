@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Read-only host bridge to the Hermes Kanban board inside the Podman container.
+# OpenCode runs on the host; this wrapper only exposes read/list verbs.
+set -euo pipefail
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: hermes-kanban [--board <slug>] <read-command> [args...]
+
+Read-only commands:
+  boards list|ls|show|current
+  list|ls [--tenant <project>] [--assignee <name>] [--status <status>] [--json] ...
+  show <task_id> [--json]
+  stats | context <task_id> | assignees | attachments <task_id>
+  diagnostics | runs <task_id> | tail <task_id>
+USAGE
+}
+
+args=("$@")
+# Skip optional leading --board <slug> / --board=<slug> when identifying the verb.
+i=0
+while [ $i -lt ${#args[@]} ]; do
+  case "${args[$i]}" in
+    --board)
+      [ $((i+1)) -lt ${#args[@]} ] || { usage; exit 2; }
+      i=$((i+2))
+      ;;
+    --board=*) i=$((i+1)) ;;
+    *) break ;;
+  esac
+done
+verb="${args[$i]:-}"
+sub="${args[$((i+1))]:-}"
+
+case "$verb" in
+  ""|-h|--help|help)
+    usage
+    exit 0
+    ;;
+  list|ls|show|stats|context|assignees|attachments|diagnostics|diag|runs|tail)
+    ;;
+  boards)
+    case "$sub" in
+      ""|-h|--help|help|list|ls|show|current) ;;
+      *) echo "hermes-kanban: boards is read-only here (allowed: list|ls|show|current)" >&2; exit 2 ;;
+    esac
+    ;;
+  *)
+    echo "hermes-kanban is read-only: refused command '$verb'" >&2
+    usage
+    exit 2
+    ;;
+esac
+
+exec podman exec -i hermes hermes kanban "$@"
