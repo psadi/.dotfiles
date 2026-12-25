@@ -1,7 +1,16 @@
 #!/usr/bin/env bash
 # Encrypted backup of the single Hermes Podman data volume.
 set -euo pipefail
-DEST="${1:-$HOME/hermes-cluster-backups/podman-$(date +%Y%m%d-%H%M%S)}"
+BACKUP_ROOT="${HERMES_BACKUP_ROOT:-/mnt/vol-1/hermes-backups}"
+if [ -n "${1:-}" ]; then
+  DEST="$1"
+else
+  if ! mountpoint -q /mnt/vol-1; then
+    echo "backup volume /mnt/vol-1 is not mounted" >&2
+    exit 1
+  fi
+  DEST="$BACKUP_ROOT/podman-$(date +%Y%m%d-%H%M%S)"
+fi
 mkdir -p "$DEST"
 chmod 700 "$DEST"
 GPG_HOME="${HERMES_BACKUP_GNUPGHOME:-$HOME/.config/hermes/gnupg}"
@@ -14,6 +23,8 @@ fi
 OUT="$DEST/hermes-data.tar.gz.gpg"
 podman unshare tar czf - -C "$HOME/hermes-data" . \
   | gpg --homedir "$GPG_HOME" --batch --yes --trust-model always --encrypt --recipient "$RECIPIENT" --output "$OUT"
-find "$HOME/hermes-cluster-backups" -mindepth 1 -maxdepth 1 -type d -name 'podman-20*' -mtime +14 -exec rm -rf {} + 2>/dev/null || true
+if [ -d "$BACKUP_ROOT" ]; then
+  find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'podman-20*' -mtime +14 -exec rm -rf {} + 2>/dev/null || true
+fi
 echo "backup complete: $DEST"
 ls -lh "$OUT"
