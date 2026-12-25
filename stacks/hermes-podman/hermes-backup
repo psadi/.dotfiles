@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Encrypted backup of the single Hermes Podman data volume.
+set -euo pipefail
+DEST="${1:-$HOME/hermes-cluster-backups/podman-$(date +%Y%m%d-%H%M%S)}"
+mkdir -p "$DEST"
+chmod 700 "$DEST"
+GPG_HOME="${HERMES_BACKUP_GNUPGHOME:-$HOME/.config/hermes/gnupg}"
+RECIPIENT_FILE="${HERMES_BACKUP_GPG_RECIPIENT_FILE:-$HOME/.config/hermes/backup-gpg-recipient}"
+RECIPIENT="${HERMES_BACKUP_GPG_RECIPIENT:-$(cat "$RECIPIENT_FILE" 2>/dev/null || true)}"
+if [ -z "$RECIPIENT" ] || [ ! -d "$GPG_HOME" ] || ! command -v gpg >/dev/null 2>&1 || ! command -v podman >/dev/null 2>&1; then
+  echo "backup setup missing (need podman, gpg, $GPG_HOME, recipient $RECIPIENT_FILE)" >&2
+  exit 1
+fi
+OUT="$DEST/hermes-data.tar.gz.gpg"
+podman unshare tar czf - -C "$HOME/hermes-data" . \
+  | gpg --homedir "$GPG_HOME" --batch --yes --trust-model always --encrypt --recipient "$RECIPIENT" --output "$OUT"
+find "$HOME/hermes-cluster-backups" -mindepth 1 -maxdepth 1 -type d -name 'podman-20*' -mtime +14 -exec rm -rf {} + 2>/dev/null || true
+echo "backup complete: $DEST"
+ls -lh "$OUT"

@@ -1,0 +1,8 @@
+[Unit]
+Description=Encrypted backup of Hermes Podman data
+After=default.target
+
+[Service]
+Type=oneshot
+Environment=HOME=%h
+ExecStart=%h/.local/bin/hermes-backup

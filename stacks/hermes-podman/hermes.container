@@ -1,0 +1,19 @@
+[Unit]
+Description=Hermes personal assistant (Telegram + Composio)
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+ContainerName=hermes
+Image=docker.io/nousresearch/hermes-agent@sha256:26b503759c276c8cfee55026e47d3153226f9c82ee6d5eec9c6be4ec4e79588a
+Exec=gateway run
+Environment=HERMES_UID=1000
+Environment=HERMES_GID=1000
+Volume=%h/hermes-data:/opt/data
+
+[Service]
+Restart=always
+TimeoutStartSec=300
+
+[Install]
+WantedBy=default.target

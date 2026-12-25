@@ -1,6 +1,5 @@
 [Unit]
-Description=Daily Hermes backup (retention 14 days)
-Requires=k3s-rootless.service
+Description=Daily Hermes Podman backup (retention 14 days)
 
 [Timer]
 OnCalendar=*-*-* 03:30:00
