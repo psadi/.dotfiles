@@ -16,14 +16,46 @@
     "~/agentspace/india-cards-kb/.opencode/skills"
   ],
   "policies": [
-    { "action": "provider.use", "resource": "*", "effect": "deny" },
-    { "action": "provider.use", "resource": "opencode-go", "effect": "allow" },
-    { "action": "tool.use", "resource": "read:*/.ssh/*", "effect": "deny" },
-    { "action": "tool.use", "resource": "read:*/.aws/*", "effect": "deny" },
-    { "action": "tool.use", "resource": "read:*/.gnupg/*", "effect": "deny" },
-    { "action": "tool.use", "resource": "read:*/.config/opencode/service.json", "effect": "deny" },
-    { "action": "tool.use", "resource": "read:*.env", "effect": "deny" },
-    { "action": "tool.use", "resource": "read:*.env.*", "effect": "deny" }
+    {
+      "action": "provider.use",
+      "resource": "*",
+      "effect": "deny"
+    },
+    {
+      "action": "provider.use",
+      "resource": "opencode-go",
+      "effect": "allow"
+    },
+    {
+      "action": "tool.use",
+      "resource": "read:*/.ssh/*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "read:*/.aws/*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "read:*/.gnupg/*",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "read:*/.config/opencode/service.json",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "read:*.env",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "read:*.env.*",
+      "effect": "deny"
+    }
   ],
   "providers": {
     "opencode-go": {
@@ -33,10 +65,13 @@
     }
   },
   "mcp": {
-    "hermes-kanban": {
-      "type": "local",
-      "command": ["/home/adithyaps/.local/bin/hermes-kanban-mcp"],
-      "enabled": true
+    "servers": {
+      "hermes-kanban": {
+        "type": "local",
+        "command": [
+          "/home/adithyaps/.local/bin/hermes-kanban-mcp"
+        ]
+      }
     }
   }
 }
