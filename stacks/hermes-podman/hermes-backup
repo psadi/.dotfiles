@@ -2,13 +2,18 @@
 # Encrypted backup of the single Hermes Podman data volume.
 set -euo pipefail
 BACKUP_ROOT="${HERMES_BACKUP_ROOT:-/mnt/vol-1/hermes-backups}"
+DATA_DIR="${HERMES_DATA_DIR:-/mnt/vol-1/hermes-data}"
+if ! mountpoint -q /mnt/vol-1; then
+  echo "backup volume /mnt/vol-1 is not mounted" >&2
+  exit 1
+fi
+if [ ! -d "$DATA_DIR" ]; then
+  echo "Hermes data dir missing: $DATA_DIR" >&2
+  exit 1
+fi
 if [ -n "${1:-}" ]; then
   DEST="$1"
 else
-  if ! mountpoint -q /mnt/vol-1; then
-    echo "backup volume /mnt/vol-1 is not mounted" >&2
-    exit 1
-  fi
   DEST="$BACKUP_ROOT/podman-$(date +%Y%m%d-%H%M%S)"
 fi
 mkdir -p "$DEST"
@@ -21,7 +26,7 @@ if [ -z "$RECIPIENT" ] || [ ! -d "$GPG_HOME" ] || ! command -v gpg >/dev/null 2>
   exit 1
 fi
 OUT="$DEST/hermes-data.tar.gz.gpg"
-podman unshare tar czf - -C "$HOME/hermes-data" . \
+podman unshare tar czf - -C "$DATA_DIR" . \
   | gpg --homedir "$GPG_HOME" --batch --yes --trust-model always --encrypt --recipient "$RECIPIENT" --output "$OUT"
 if [ -d "$BACKUP_ROOT" ]; then
   find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'podman-20*' -mtime +14 -exec rm -rf {} + 2>/dev/null || true

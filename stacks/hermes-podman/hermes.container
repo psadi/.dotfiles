@@ -2,6 +2,7 @@
 Description=Hermes personal assistant (Telegram + Composio)
 After=network-online.target
 Wants=network-online.target
+RequiresMountsFor=/mnt/vol-1
 
 [Container]
 ContainerName=hermes
@@ -9,7 +10,7 @@ Image=docker.io/nousresearch/hermes-agent@sha256:26b503759c276c8cfee55026e47d315
 Exec=gateway run
 Environment=HERMES_UID=1000
 Environment=HERMES_GID=1000
-Volume=%h/hermes-data:/opt/data
+Volume=/mnt/vol-1/hermes-data:/opt/data
 
 [Service]
 Restart=always
