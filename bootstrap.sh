@@ -14,11 +14,6 @@ echo "${SUDO_PASSWORD}" | sudo -S -v &>/dev/null || {
 
 set -euox pipefail
 
-install_python_deps() {
-  echo "Installing Python3 Dependencies"
-  python3 -m pip install --upgrade --no-cache-dir --break-system-packages --no-warn-script-location pip ansible jmespath pynvim
-}
-
 install_mise_deps() {
   echo "Installing mise tools"
   (cd "${HOME}/.dotfiles/.config/mise" && mise install --yes)
@@ -30,16 +25,10 @@ install_os_deps() {
   fi
 
   local install_pkgs=$(jq -r '.pacman.install | unique | sort | join(" ")' < "${HOME}/.dotfiles/packages.json")
-  # Only remove packages that are actually installed (pacman aborts on missing targets).
-  local remove_pkgs=$(jq -r '.pacman.remove[]' < "${HOME}/.dotfiles/packages.json" |
-    while read -r p; do pacman -Qq "$p" &>/dev/null && printf '%s ' "$p"; done)
 
   sudo pacman -Syu --noconfirm --needed --quiet $install_pkgs
   install_mise_deps
   sudo pacman -Sc --noconfirm
-  if [ -n "${remove_pkgs// /}" ]; then
-    sudo pacman -Rns --noconfirm $remove_pkgs || true
-  fi
 }
 
 clone_dotfiles() {
@@ -477,7 +466,6 @@ configure_fstab() {
 # Main execution flow
 clone_dotfiles
 install_os_deps
-install_python_deps
 install_zap
 configure_user_shell
 configure_font
