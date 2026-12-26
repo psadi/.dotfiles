@@ -1,16 +1,251 @@
 #!/usr/bin/env bash
 # Toggle idle inhibition ("caffeine") for the niri session.
 # Replaces the GNOME caffeine@patapon.info shell extension.
+#
+# One shared state for both controls: the Waybar caffeine icon (click) and
+# Ctrl+Alt+C. State is a transient systemd user unit "niri-caffeine" running
+# `hold`, which holds a Wayland zwp_idle_inhibitor (so niri suppresses idle
+# notifications and swayidle timeouts never fire) plus a logind idle
+# inhibitor. The Wayland helper is compiled on first use from the embedded
+# C+XML below into $XDG_STATE_HOME/niri-caffeine/ (gcc + wayland-scanner +
+# libwayland-client, no sudo).
 set -euo pipefail
 
-hatch='systemd-inhibit --what=idle --who=niri-caffeine'
+UNIT="niri-caffeine"
+VERSION=2
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/niri-caffeine"
+HOLD_BIN="$STATE_DIR/niri-caffeine-hold"
+ICON_ON=$'\U000F0176'   # md-coffee (filled cup)
+ICON_OFF=$'\U000F06CA'  # md-coffee_outline
 
-if pgrep -f "$hatch" >/dev/null 2>&1; then
-    pkill -f "$hatch" || true
-    command -v notify-send >/dev/null 2>&1 && notify-send -a caffeine "Caffeine off" "Idle inhibition disabled" || true
-else
-    # shellcheck disable=SC2086
-    systemd-inhibit --what=idle --who=niri-caffeine --why="manual toggle" --mode=block sleep infinity &
-    disown || true
-    command -v notify-send >/dev/null 2>&1 && notify-send -a caffeine "Caffeine on" "Idle inhibition enabled" || true
-fi
+self_path() {
+  local p="${BASH_SOURCE[0]}"
+  readlink -f -- "$p" 2>/dev/null || command -v -- "$p" || printf '%s' "$p"
+}
+
+is_on() { systemctl --user is-active --quiet "$UNIT" 2>/dev/null; }
+
+notify() {
+  command -v notify-send >/dev/null 2>&1 && notify-send -a caffeine "$1" "$2" || true
+}
+
+build() {
+  mkdir -p "$STATE_DIR"
+  local tmp rc=0
+  tmp="$(mktemp -d)" || return 1
+
+  cat >"$tmp/idle-inhibit.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="wlr_idle_inhibit_unstable_v1">
+  <description summary="idle inhibition protocol">
+    Clients may create idle inhibitors to tell the compositor to not
+    consider the session idle while they are active.
+  </description>
+
+  <interface name="zwp_idle_inhibit_manager_v1" version="1">
+    <description summary="manager to create/destroy idle inhibitors">
+      This protocol allows clients to create idle inhibitors. An idle
+      inhibitor prevents the compositor from considering the session
+      idle (and sending idle notifications) while it exists.
+    </description>
+    <request name="destroy" type="destructor">
+      <description summary="destroy the idle inhibitor manager">
+        Destroy the manager. Inhibitors created by the manager remain
+        valid until destroyed or their surface goes away.
+      </description>
+    </request>
+    <request name="get_inhibitor">
+      <description summary="create an idle inhibitor">
+        Create an inhibitor for the given surface. While the inhibitor
+        exists and the surface exists, the compositor must not send
+        idle notifications for the session.
+      </description>
+      <arg name="id" type="new_id" interface="zwp_idle_inhibitor_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+  </interface>
+
+  <interface name="zwp_idle_inhibitor_v1" version="1">
+    <description summary="idle inhibitor">
+      An idle inhibitor prevents the compositor from sending idle
+      notifications while it exists. Destroy it (or let the surface
+      go away) to release the inhibition.
+    </description>
+    <request name="destroy" type="destructor">
+      <description summary="destroy the idle inhibitor">
+        Destroy the inhibitor, releasing the inhibition.
+      </description>
+    </request>
+  </interface>
+</protocol>
+XML
+
+  cat >"$tmp/hold.c" <<'CEOF'
+#define _POSIX_C_SOURCE 200809L
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wayland-client.h>
+#include "idle-protocol.h"
+
+static struct wl_compositor *compositor;
+static struct zwp_idle_inhibit_manager_v1 *manager;
+
+static void registry_global(void *data, struct wl_registry *registry,
+                            uint32_t name, const char *interface,
+                            uint32_t version) {
+    (void)data;
+    if (strcmp(interface, wl_compositor_interface.name) == 0) {
+        uint32_t v = version < 4 ? version : 4;
+        compositor = wl_registry_bind(registry, name,
+                                      &wl_compositor_interface, v);
+    } else if (strcmp(interface,
+                      zwp_idle_inhibit_manager_v1_interface.name) == 0) {
+        uint32_t v = version < 1 ? version : 1;
+        manager = wl_registry_bind(registry, name,
+                                   &zwp_idle_inhibit_manager_v1_interface, v);
+    }
+}
+
+static void registry_global_remove(void *data, struct wl_registry *registry,
+                                   uint32_t name) {
+    (void)data;
+    (void)registry;
+    (void)name;
+}
+
+static struct wl_display *connect_display(void) {
+    const char *candidates[3];
+    int n = 0;
+    const char *env = getenv("WAYLAND_DISPLAY");
+    if (env && *env)
+        candidates[n++] = env;
+    candidates[n++] = "wayland-1";
+    candidates[n++] = "wayland-0";
+    for (int i = 0; i < n; i++) {
+        struct wl_display *d = wl_display_connect(candidates[i]);
+        if (d)
+            return d;
+    }
+    return wl_display_connect(NULL);
+}
+
+int main(void) {
+    struct wl_display *display = connect_display();
+    if (!display) {
+        fprintf(stderr, "niri-caffeine-hold: failed to connect to Wayland display\n");
+        return 1;
+    }
+    struct wl_registry *registry = wl_display_get_registry(display);
+    static const struct wl_registry_listener listener = {
+        .global = registry_global,
+        .global_remove = registry_global_remove,
+    };
+    if (wl_registry_add_listener(registry, &listener, NULL) != 0) {
+        fprintf(stderr, "niri-caffeine-hold: wl_registry_add_listener failed\n");
+        return 1;
+    }
+    if (wl_display_roundtrip(display) < 0 || !compositor || !manager) {
+        fprintf(stderr, "niri-caffeine-hold: compositor=%p idle-inhibit-manager=%p (missing protocol?)\n",
+                (void *)compositor, (void *)manager);
+        return 1;
+    }
+    struct wl_surface *surface = wl_compositor_create_surface(compositor);
+    struct zwp_idle_inhibitor_v1 *inhibitor =
+        zwp_idle_inhibit_manager_v1_get_inhibitor(manager, surface);
+    if (!surface || !inhibitor) {
+        fprintf(stderr, "niri-caffeine-hold: failed to create idle inhibitor\n");
+        return 1;
+    }
+    if (wl_display_roundtrip(display) < 0) {
+        fprintf(stderr, "niri-caffeine-hold: roundtrip after get_inhibitor failed\n");
+        return 1;
+    }
+    fprintf(stderr, "niri-caffeine-hold: Wayland idle inhibitor active\n");
+    fflush(stderr);
+    while (wl_display_dispatch(display) != -1) {
+    }
+    return 0;
+}
+CEOF
+
+  {
+    wayland-scanner client-header "$tmp/idle-inhibit.xml" "$tmp/idle-protocol.h" &&
+    wayland-scanner private-code "$tmp/idle-inhibit.xml" "$tmp/idle-protocol.c" &&
+    cc -O2 -Wall -Wextra -o "$tmp/hold" "$tmp/hold.c" "$tmp/idle-protocol.c" -lwayland-client &&
+    chmod +x "$tmp/hold" &&
+    mv -f "$tmp/hold" "$HOLD_BIN"
+  } || rc=$?
+  rm -rf "$tmp"
+  return "$rc"
+}
+
+build_if_needed() {
+  if [ -x "$HOLD_BIN" ] && [ "$(cat "$HOLD_BIN.version" 2>/dev/null || true)" = "$VERSION" ]; then
+    return 0
+  fi
+  build && printf '%s\n' "$VERSION" >"$HOLD_BIN.version"
+}
+
+hold() {
+  build_if_needed || return 1
+  local inhib hpid ipid
+  inhib="$(command -v systemd-inhibit || echo /usr/sbin/systemd-inhibit)"
+  "$HOLD_BIN" &
+  hpid=$!
+  "$inhib" --what=idle --who=niri-caffeine --why="manual toggle" --mode=block sleep infinity &
+  ipid=$!
+  trap 'kill "$hpid" "$ipid" 2>/dev/null || true' TERM INT EXIT
+  wait -n "$hpid" "$ipid" || true
+  kill "$hpid" "$ipid" 2>/dev/null || true
+  wait "$hpid" "$ipid" 2>/dev/null || true
+  return 1
+}
+
+toggle() {
+  if is_on; then
+    systemctl --user stop "$UNIT" || true
+    notify "Caffeine off" "Idle inhibition disabled"
+    return 0
+  fi
+  build_if_needed || {
+    notify "Caffeine error" "Idle-inhibitor helper failed to build (needs gcc + wayland-scanner)"
+    return 1
+  }
+  local -a envargs=() attempt self
+  [ -n "${WAYLAND_DISPLAY:-}" ] && envargs+=("--setenv=WAYLAND_DISPLAY=$WAYLAND_DISPLAY")
+  [ -n "${XDG_RUNTIME_DIR:-}" ] && envargs+=("--setenv=XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR")
+  [ -n "${PATH:-}" ] && envargs+=("--setenv=PATH=$PATH")
+  self="$(self_path)"
+  for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    if systemd-run --user --collect --unit="$UNIT" "${envargs[@]}" "$self" hold >/dev/null 2>&1; then
+      break
+    fi
+    if [ "$attempt" = 10 ]; then
+      notify "Caffeine error" "Could not start the inhibitor unit"
+      return 1
+    fi
+    sleep 0.2
+  done
+  notify "Caffeine on" "Idle inhibition enabled"
+}
+
+status() {
+  local cls icon tip
+  if is_on; then
+    cls="on"; icon="$ICON_ON"
+    tip="Caffeine on — screen stays awake (click or Ctrl+Alt+C to turn off)"
+  else
+    cls="off"; icon="$ICON_OFF"
+    tip="Caffeine off — click or Ctrl+Alt+C to keep screen awake"
+  fi
+  printf '{"text":"%s","class":"%s","tooltip":"%s"}\n' "$icon" "$cls" "$tip"
+}
+
+case "${1:-toggle}" in
+  status) status ;;
+  hold) hold ;;
+  build) build_if_needed && echo "built: $HOLD_BIN" ;;
+  toggle) toggle ;;
+  *) echo "usage: $0 [toggle|status|hold|build]" >&2; exit 2 ;;
+esac

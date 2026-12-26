@@ -6,10 +6,15 @@
   },
   "animations": true,
   "session": {
-    "sidebar": "hide"
+    "sidebar": "hide",
+    "scrollbar": true,
+    "thinking": "hide",
+    "verbosity": "medium",
+    "tps": true,
+    "new_location": "launch"
   },
   "tabs": {
-    "mode": "off"
+    "mode": "on"
   },
   "attention": {
     "notifications": true,
@@ -17,6 +22,16 @@
     "volume": 0.5
   },
   "debug": {
-    "devtools": true
+    "devtools": false
+  },
+  "diffs": {
+    "wrap": "word",
+    "view": "unified",
+    "single": false,
+    "tree": true
+  },
+  "highlights": false,
+  "terminal": {
+    "title": true
   }
 }

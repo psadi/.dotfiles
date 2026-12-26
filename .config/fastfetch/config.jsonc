@@ -18,7 +18,12 @@
 
     { "type": "custom", "format": "\u001b[33m┌─ System ─────────────────────────────────────┐\u001b[0m" },
     { "type": "kernel", "key": "│  Kernel  ", "keyColor": "yellow" },
-    { "type": "packages", "key": "│ 󰏖 Packages", "keyColor": "yellow" },
+    // pacman -Qn/-Qm cost ~450ms each: pacman reparses the whole local DB and
+    // every sync DB per run. expac reads the local DB dirs directly (~26ms).
+    // It has no "foreign" query, so we use %V (validation method): repo
+    // packages are Signature/SHA256, local builds are None. Verified to match
+    // `pacman -Qn` exactly on this machine.
+    { "type": "command", "key": "│ 󰏖 Pacman  ", "keyColor": "yellow", "text": "expac -Q '%V' | grep -vxc None || true" },
     { "type": "uptime", "key": "│ 󰥔 Uptime  ", "keyColor": "yellow" },
     { "type": "custom", "format": "\u001b[33m└──────────────────────────────────────────────┘\u001b[0m" },
 

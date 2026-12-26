@@ -56,11 +56,20 @@ window#waybar {
 #bluetooth,
 #pulseaudio,
 #backlight,
+#custom-caffeine,
 #battery,
 #tray,
 #clock {
   padding: 0 10px;
   color: #dcd7ba;
+}
+
+#custom-caffeine.on {
+  color: #e6c384;
+}
+
+#custom-caffeine.off {
+  color: #727169;
 }
 
 #pulseaudio.muted {

@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Keep the Bluetooth adapter connectable (BR/EDR page scan on) so paired
+# devices like the Xbox Wireless Controller reconnect automatically when
+# powered on. BlueZ can leave Connectable=false, which makes the adapter
+# ignore incoming connections from paired devices.
+set -u
+
+adapter_paths() {
+    busctl tree --list org.bluez 2>/dev/null | grep -E '^/org/bluez/hci[0-9]+$' || true
+}
+
+ensure_connectable() {
+    local path powered connectable
+    while read -r path; do
+        [ -n "$path" ] || continue
+        powered=$(busctl get-property org.bluez "$path" org.bluez.Adapter1 Powered 2>/dev/null | awk '{print $2}') || continue
+        [ "$powered" = "true" ] || continue
+        connectable=$(busctl get-property org.bluez "$path" org.bluez.Adapter1 Connectable 2>/dev/null | awk '{print $2}') || continue
+        if [ "$connectable" = "false" ]; then
+            busctl set-property org.bluez "$path" org.bluez.Adapter1 Connectable b true 2>/dev/null || true
+        fi
+    done < <(adapter_paths)
+}
+
+ensure_connectable
+
+# React to adapter changes; the timeout is a periodic safety net (e.g. if
+# bluetoothd restarts and misses a PropertiesChanged signal).
+while true; do
+    timeout 20 dbus-monitor --system \
+        "type='signal',interface='org.freedesktop.DBus.Properties'" 2>/dev/null |
+        grep --line-buffered 'org\.bluez\.Adapter1' |
+        while IFS= read -r _; do
+            ensure_connectable
+        done || true
+    ensure_connectable
+done

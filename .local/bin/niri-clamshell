@@ -12,12 +12,18 @@
 # configured home SSID. On AC + lid closed + trusted: stay awake, lock, keep
 # the tailnet responsive. On AC + untrusted with a live connection: sleep.
 # On battery + lid closed: sleep (unless "afk on" is active).
+#
+# Locking only happens on an open -> closed transition within the current
+# compositor session, so logging in with the lid already closed does not
+# immediately throw up the lockscreen.
 set -uo pipefail
 
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/clamshell"
 MARKER="$STATE_DIR/active"
 PS_FILE="$STATE_DIR/powersave"
 SUSPENDED="$STATE_DIR/suspended"
+LID_OPEN_FILE="$STATE_DIR/lid-seen-open"
+SESSION_KEY="${NIRI_SOCKET:-${XDG_SESSION_ID:-nosession}}"
 AFK_STATE="${XDG_STATE_HOME:-$HOME/.local/state}/afk/state"
 TRUSTED_WIFI="${CLAMSHELL_WIFI:-ctos}"
 AC=/sys/class/power_supply/AC/online
@@ -26,6 +32,11 @@ have()   { command -v "$1" >/dev/null 2>&1; }
 notify() { have notify-send && notify-send -a niri "$1" "${2:-}" 2>/dev/null || true; }
 on_ac()  { [ "$(cat "$AC" 2>/dev/null)" = "1" ]; }
 lid_closed() { grep -qs closed /proc/acpi/button/lid/*/state; }
+lid_seen_open() { [ "$(cat "$LID_OPEN_FILE" 2>/dev/null)" = "$SESSION_KEY" ]; }
+mark_lid_open() {
+  mkdir -p "$STATE_DIR"
+  printf '%s\n' "$SESSION_KEY" >"$LID_OPEN_FILE"
+}
 lid_ignored() {
   systemd-analyze cat-config systemd/logind.conf 2>/dev/null |
     grep -qE '^HandleLidSwitch=ignore$'
@@ -87,9 +98,15 @@ engage() {
     fi
   fi
 
-  notify "Clamshell on" "AC${con:+ + $con} — awake, locked, Tailscale reachable"
+  local lock_msg="awake, Tailscale reachable"
+  local do_lock=0
+  if [ "${CLAMSHELL_NO_LOCK:-0}" != "1" ] && lid_seen_open && have niri-lock; then
+    do_lock=1
+    lock_msg="awake, locked, Tailscale reachable"
+  fi
+  notify "Clamshell on" "AC${con:+ + $con} — $lock_msg"
 
-  if [ "${CLAMSHELL_NO_LOCK:-0}" != "1" ] && have niri-lock; then
+  if [ "$do_lock" = 1 ]; then
     setsid -f "$HOME/.local/bin/niri-lock" >/dev/null 2>&1 || true
   fi
 }
@@ -125,6 +142,7 @@ reconcile() {
   (
     flock -w 5 8 || exit 0
     if ! lid_closed; then
+      mark_lid_open
       rm -f "$SUSPENDED"
       disengage
       return 0
@@ -152,6 +170,13 @@ watch() {
   # Don't inherit a marker or "already slept" flag from a previous login.
   disengage quiet
   rm -f "$SUSPENDED"
+  # Arm locking only if this session actually saw the lid open. Stale state
+  # from an earlier compositor/session is ignored via SESSION_KEY.
+  if lid_closed; then
+    rm -f "$LID_OPEN_FILE"
+  else
+    mark_lid_open
+  fi
   while :; do
     reconcile
     sleep 30
@@ -168,6 +193,7 @@ status() {
   printf 'connection: %s\n' "$(active_conn | cut -f1)"
   printf 'clamshell:  %s\n' "$([ -f "$MARKER" ] && echo active || echo off)"
   printf 'suspended:  %s\n' "$([ -f "$SUSPENDED" ] && echo yes || echo no)"
+  printf 'lock_armed: %s\n' "$(lid_seen_open && echo yes || echo no)"
 }
 
 case "${1:-}" in

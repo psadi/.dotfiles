@@ -5,7 +5,7 @@
   "spacing": 6,
   "modules-left": ["niri/workspaces", "niri/window"],
   "modules-center": [],
-  "modules-right": ["network", "bluetooth", "custom/btbattery", "pulseaudio", "backlight", "battery", "tray", "clock"],
+  "modules-right": ["custom/caffeine", "network", "bluetooth", "custom/btbattery", "pulseaudio", "backlight", "battery", "tray", "clock"],
 
   "niri/workspaces": {
     "format": "{value}",
@@ -60,6 +60,14 @@
     "format": "\uF185\u2003{percent}%",
     "on-scroll-up": "niri-brightness up",
     "on-scroll-down": "niri-brightness down"
+  },
+
+  "custom/caffeine": {
+    "exec": "niri-caffeine status",
+    "interval": 1,
+    "return-type": "json",
+    "format": "{}",
+    "on-click": "niri-caffeine"
   },
 
   "battery": {

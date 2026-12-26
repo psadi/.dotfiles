@@ -51,3 +51,10 @@ bashcompinit
 if [ -d "/mnt/vol-1/workspace/llama.cpp/build/bin" ]; then
   export PATH="${PATH}:/mnt/vol-1/workspace/llama.cpp/build/bin"
 fi
+
+# >>> Magnitude CLI PATH >>>
+case "$PATH" in
+  "$HOME/.magnitude/bin"|"$HOME/.magnitude/bin":*) ;;
+  *) export PATH="$HOME/.magnitude/bin:$PATH" ;;
+esac
+# <<< Magnitude CLI PATH <<<

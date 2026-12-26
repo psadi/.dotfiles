@@ -64,6 +64,9 @@ spawn-at-startup "swayidle" "-w" "timeout" "600" "$HOME/.local/bin/niri-lock" "t
 // Status bar (Waybar creates one bar per output automatically)
 spawn-at-startup "waybar"
 
+// Keep Bluetooth connectable so paired devices (Xbox controller) reconnect on power-on
+spawn-at-startup "niri-bt-connectable"
+
 // Static wallpaper
 spawn-sh-at-startup "exec $HOME/.local/bin/niri-wallpaper"
 
@@ -82,16 +85,14 @@ binds {
     Mod+Return       { spawn "footclient"; }
     Mod+Shift+Return { spawn "brave-origin"; }
     Mod+Shift+N      { spawn "nautilus"; }
-    Mod+D            { spawn "fuzzel"; }
     Mod+Space        { spawn "fuzzel"; }
     Mod+Escape       { spawn-sh "$HOME/.local/bin/niri-menu"; }
-    Mod+V            { spawn-sh "cliphist list | fuzzel --dmenu --prompt 'clipboard> ' | cliphist decode | wl-copy"; }
     Mod+Slash        { spawn-sh "cliphist list | fuzzel --dmenu --prompt 'clipboard> ' | cliphist decode | wl-copy"; }
 
     // Windows
+    Mod+W       { close-window; }
     Mod+Q       { close-window; }
-    Mod+Shift+Q { close-window; }            // GNOME close bind (Super+Shift+Q)
-    Mod+Shift+F { fullscreen-window; }
+    Ctrl+Mod+F  { fullscreen-window; }
     Mod+T       { toggle-column-tabbed-display; }
     Mod+Shift+M { spawn-sh "$HOME/.local/bin/niri-term btm"; }
     Mod+Shift+C { spawn "gsimplecal"; }
@@ -121,7 +122,7 @@ binds {
     Mod+Shift+Up    { move-window-up; }
     Mod+Shift+Right { move-column-right; }
 
-    // Workspaces 1–4 (carried from GNOME)
+    // Workspaces 1–4 (Mod+Shift+N moves the focused column)
     Mod+1 { focus-workspace 1; }
     Mod+2 { focus-workspace 2; }
     Mod+3 { focus-workspace 3; }
@@ -129,9 +130,9 @@ binds {
     Mod+Shift+1 { move-column-to-workspace 1; }
     Mod+Shift+2 { move-column-to-workspace 2; }
     Mod+Shift+3 { move-column-to-workspace 3; }
-    Mod+Ctrl+4  { move-column-to-workspace 4; }   // GNOME used Super+Shift+4 for screenshot
-    Ctrl+Mod+Left  { focus-workspace-down; }
-    Ctrl+Mod+Right { focus-workspace-up; }
+    Mod+Shift+4 { move-column-to-workspace 4; }
+    Ctrl+Mod+Up   { focus-workspace-up; }
+    Ctrl+Mod+Down { focus-workspace-down; }
     Mod+Page_Down { focus-workspace-down; }
     Mod+Page_Up   { focus-workspace-up; }
     Mod+WheelScrollDown { focus-workspace-down; }
@@ -147,11 +148,16 @@ binds {
     Mod+Tab { toggle-overview; }
     Mod+Shift+Slash { show-hotkey-overlay; }
 
-    // Screenshots (niri built-in; replaces GNOME screenshot UI)
-    Print         { spawn-sh "$HOME/.local/bin/niri-screenshot screenshot"; }
-    Mod+Shift+4   { spawn-sh "$HOME/.local/bin/niri-screenshot screenshot"; }
-    Alt+Print     { spawn-sh "$HOME/.local/bin/niri-screenshot screenshot-window"; }
-    Ctrl+Print    { spawn-sh "$HOME/.local/bin/niri-screenshot screenshot-screen"; }
+    // Screenshots (saved to ~/Pictures/Screenshots and copied to clipboard):
+    //   Print / Print Screen         -> full screen
+    //   Shift + Print / Print Screen -> select area, capture on release
+    //   Ctrl+Shift+Print / Print Scr -> interactive UI with full controls
+    Print            { screenshot-screen; }
+    Sys_Req          { screenshot-screen; }
+    Shift+Print      { spawn-sh "$HOME/.local/bin/niri-screenshot region"; }
+    Shift+Sys_Req    { spawn-sh "$HOME/.local/bin/niri-screenshot region"; }
+    Ctrl+Shift+Print   { spawn-sh "$HOME/.local/bin/niri-screenshot screenshot"; }
+    Ctrl+Shift+Sys_Req { spawn-sh "$HOME/.local/bin/niri-screenshot screenshot"; }
 
     // Media / hardware keys
     XF86AudioRaiseVolume allow-when-locked=true { spawn-sh "$HOME/.local/bin/niri-volume up"; }
@@ -171,7 +177,6 @@ binds {
     Ctrl+Alt+C { spawn-sh "$HOME/.local/bin/niri-caffeine"; }
 
     // Session
-    Mod+L       { spawn-sh "$HOME/.local/bin/niri-lock"; }
-    Mod+Alt+L   { spawn-sh "$HOME/.local/bin/niri-lock"; }
+    Mod+Shift+Q { spawn-sh "$HOME/.local/bin/niri-lock"; }
     Mod+Shift+E { quit; }
 }

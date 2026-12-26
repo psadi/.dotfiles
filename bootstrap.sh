@@ -42,28 +42,6 @@ install_os_deps() {
   fi
 }
 
-install_aur_deps() {
-  echo "Installing AUR packages"
-  # paru is the AUR helper and has to be bootstrapped from source before it
-  # can install anything else (AUR has no repository to enable).
-  if ! command -v paru &>/dev/null; then
-    local tmp
-    tmp="$(mktemp -d)"
-    trap 'rm -rf "${tmp}"' RETURN
-    echo "Bootstrapping paru (AUR helper)"
-    git clone --depth 1 https://aur.archlinux.org/paru-bin.git "${tmp}/paru-bin"
-    sudo -S -v <<< "${SUDO_PASSWORD}" &>/dev/null
-    (cd "${tmp}/paru-bin" && makepkg -si --noconfirm)
-  fi
-
-  local install_pkgs=$(jq -r '.aur.install // [] | unique | sort | join(" ")' < "${HOME}/.dotfiles/packages.json")
-  if [ -n "${install_pkgs// /}" ]; then
-    # Refresh the sudo timestamp so paru's pacman calls don't prompt mid-run.
-    sudo -S -v <<< "${SUDO_PASSWORD}" &>/dev/null
-    paru -S --noconfirm --needed --quiet $install_pkgs
-  fi
-}
-
 clone_dotfiles() {
   local DOTFILES_DIR="${HOME}/.dotfiles"
   if [[ -d "${DOTFILES_DIR}" ]]; then
@@ -106,11 +84,31 @@ configure_systemd_services() {
     systemctl --user enable --now "${service}" || true
   done
 
-  # Enable Fast Connectable for instant Bluetooth reconnection after boot
-  if ! grep -q "FastConnectable=true" /etc/bluetooth/main.conf 2>/dev/null; then
-    echo "Enabling Bluetooth Fast Connectable..."
-    sudo sed -i '/^\[General\]/a FastConnectable=true' /etc/bluetooth/main.conf
-    sudo systemctl restart bluetooth
+  # Bluetooth config for reliable Xbox controller reconnects:
+  # FastConnectable keeps page scan fast, JustWorksRepairing lets the
+  # controller re-bond without manual removal if keys drift, and AutoEnable
+  # powers the adapter at boot.
+  local bt_conf=/etc/bluetooth/main.conf bt_changed=0
+  ensure_bt_conf() {
+    local key="$1" value="$2"
+    if grep -qE "^[[:space:]]*${key}[[:space:]]*=[[:space:]]*${value}[[:space:]]*$" "${bt_conf}" 2>/dev/null; then
+      return 0
+    fi
+    echo "Setting Bluetooth ${key} = ${value}"
+    if grep -qE "^[[:space:]]*${key}[[:space:]]*=" "${bt_conf}" 2>/dev/null; then
+      sudo sed -i -E "s|^[[:space:]]*${key}[[:space:]]*=.*|${key} = ${value}|" "${bt_conf}"
+    else
+      sudo sed -i "/^\[General\]/a ${key} = ${value}" "${bt_conf}"
+    fi
+    bt_changed=1
+  }
+  if [ -f "${bt_conf}" ]; then
+    ensure_bt_conf FastConnectable true
+    ensure_bt_conf JustWorksRepairing always
+    ensure_bt_conf AutoEnable true
+    if [ "${bt_changed}" -eq 1 ]; then
+      sudo systemctl restart bluetooth || true
+    fi
   fi
 }
 
@@ -479,7 +477,6 @@ configure_fstab() {
 # Main execution flow
 clone_dotfiles
 install_os_deps
-install_aur_deps
 install_python_deps
 install_zap
 configure_user_shell

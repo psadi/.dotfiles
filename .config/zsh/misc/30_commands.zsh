@@ -20,7 +20,19 @@ fi
 # Eza
 #---------------------------------------------
 if (( $+commands[eza] )); then
-  alias ls='eza --color=auto --no-filesize --no-time --git --hyperlink'
+  # --hyperlink defaults to "auto", which eza 0.23 does not honour even on a
+  # tty. Force it when writing to a terminal, and keep it off when piping so
+  # escapes don't leak into `ls | xargs` etc.
+  # (Named __eza_ls: defining a function called `ls` trips zsh's alias
+  #  expansion when another file has already aliased it.)
+  __eza_ls() {
+    if [[ -t 1 ]]; then
+      eza --color=auto --no-filesize --no-time --git --hyperlink=always "$@"
+    else
+      eza --color=never --no-filesize --no-time --git "$@"
+    fi
+  }
+  alias ls='__eza_ls'
   alias ll='ls -l'
   alias la="ll -a"
   alias lt="ll --tree --level=2"
