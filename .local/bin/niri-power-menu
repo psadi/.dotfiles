@@ -53,9 +53,9 @@ choice=$(
 
 case "$choice" in
     *"Battery:"*)    [ -n "$bat" ] && notify "Battery" "$(upower -i "$bat" | grep -E 'state|percentage|time to|energy' | tr -s ' ' | paste -sd ' ' -)" ;;
-    *"Performance")  "$HOME/.local/bin/niri-power-profile" set performance ; notify "Power profile" "performance" ;;
-    *"Balanced")     "$HOME/.local/bin/niri-power-profile" set balanced    ; notify "Power profile" "balanced" ;;
-    *"Power saver")  "$HOME/.local/bin/niri-power-profile" set power-saver ; notify "Power profile" "power-saver" ;;
+    *"Performance")  powerprofilesctl set performance; notify "Power profile" "performance" ;;
+    *"Balanced")     powerprofilesctl set balanced;    notify "Power profile" "balanced" ;;
+    *"Power saver")  powerprofilesctl set power-saver; notify "Power profile" "power-saver" ;;
     *"Sleep")        systemctl suspend ;;
     *"Hibernate")    confirm hibernate ;;
     *"Logout")       niri msg action quit ;;

@@ -11,7 +11,7 @@ wifi_state()     { [ "$(nmcli radio wifi 2>/dev/null)" = enabled ] && echo on ||
 bt_state()       { bluetoothctl show 2>/dev/null | grep -q 'Powered: yes' && echo on || echo off; }
 caffeine_state() { pgrep -f 'systemd-inhibit --what=idle --who=niri-caffeine' >/dev/null 2>&1 && echo on || echo off; }
 airplane_state() { rfkill list 2>/dev/null | grep -q 'Soft blocked: yes' && echo on || echo off; }
-profile()        { "$HOME/.local/bin/niri-power-profile" get 2>/dev/null || echo n/a; }
+profile()        { powerprofilesctl get 2>/dev/null || echo n/a; }
 night_state()    { pgrep -x wlsunset >/dev/null && echo on || echo off; }
 
 choice=$(
@@ -81,7 +81,7 @@ case "$item" in
             balanced)    next=power-saver ;;
             *)           next=performance ;;
         esac
-        "$HOME/.local/bin/niri-power-profile" set "$next" >/dev/null 2>&1 && notify "Power profile" "$next" ;;
+        powerprofilesctl set "$next" >/dev/null 2>&1 && notify "Power profile" "$next" ;;
     "Power menu"*)          "$HOME/.local/bin/niri-power-menu" ;;
     "Suspend")              systemctl suspend ;;
     "Hibernate")            "$HOME/.local/bin/niri-power-menu" --confirm hibernate ;;

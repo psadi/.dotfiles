@@ -19,11 +19,6 @@ if [ -w "$BOOST" ]; then
     echo "$online" > "$BOOST" 2>/dev/null || true
 fi
 
-BUSCTL=
-for candidate in /usr/sbin/busctl /usr/bin/busctl; do
-    [ -x "$candidate" ] && BUSCTL=$candidate && break
-done
-[ -n "$BUSCTL" ] || exit 0
-
-"$BUSCTL" set-property net.hadess.PowerProfiles /net/hadess/PowerProfiles \
-    net.hadess.PowerProfiles ActiveProfile s "$profile" >/dev/null 2>&1 || true
+if command -v powerprofilesctl >/dev/null 2>&1; then
+    powerprofilesctl set "$profile" >/dev/null 2>&1 || true
+fi
