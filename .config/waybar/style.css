@@ -17,13 +17,13 @@ window#waybar {
 }
 
 #workspaces button {
-  padding: 0;
-  margin: 3px 2px;
-  min-width: 24px;
-  min-height: 24px;
+  padding: 0 10px;
+  margin: 4px 2px;
+  min-width: 0;
+  min-height: 0;
   color: @muted;
   background: transparent;
-  border-radius: 7px;
+  border-radius: 8px;
 }
 
 #workspaces button.active {
