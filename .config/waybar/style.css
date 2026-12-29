@@ -17,17 +17,13 @@ window#waybar {
 }
 
 #workspaces button {
-  padding: 0 9px;
-  margin: 0 1px;
+  padding: 0;
+  margin: 3px 2px;
+  min-width: 24px;
+  min-height: 24px;
   color: @muted;
   background: transparent;
-  border-radius: 6px;
-  min-width: 18px;
-}
-
-#workspaces button.focused {
-  color: @accent_fg;
-  background: @accent;
+  border-radius: 7px;
 }
 
 #workspaces button.active {
@@ -35,7 +31,7 @@ window#waybar {
 }
 
 #workspaces button.empty {
-  color: @faint;
+  color: @muted;
 }
 
 #workspaces button.urgent {
@@ -45,6 +41,11 @@ window#waybar {
 
 #workspaces button:hover {
   background: @bg_alt;
+}
+
+#workspaces button.focused {
+  color: @accent_fg;
+  background: @accent;
 }
 
 #window {
