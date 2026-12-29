@@ -1,0 +1,75 @@
+name = "TokyoNight"
+variant = "dark"
+
+# Palette from iTerm2-Color-Schemes: schemes/TokyoNight.itermcolors
+[colors]
+bg = "1a1b26"
+bg_dark = "111219"
+bg_alt = "262734"
+bg_high = "313443"
+fg = "c0caf5"
+fg_dim = "a2aad0"
+muted = "757b98"
+faint = "54586e"
+border = "383a4b"
+accent = "7aa2f7"
+accent_fg = "1a1b26"
+blue = "7aa2f7"
+cyan = "7dcfff"
+key_hl = "7dcfff"
+green = "9ece6a"
+yellow = "e0af68"
+orange = "e89b75"
+red = "f7768e"
+magenta = "bb9af7"
+selection = "353747"
+selection_fg = "c0caf5"
+black = "000000"
+white = "c0caf5"
+
+[terminal]
+background = "1a1b26"
+foreground = "c0caf5"
+regular0 = "15161e"
+regular1 = "f7768e"
+regular2 = "9ece6a"
+regular3 = "e0af68"
+regular4 = "7aa2f7"
+regular5 = "bb9af7"
+regular6 = "7dcfff"
+regular7 = "a9b1d6"
+bright0 = "414868"
+bright1 = "ff899d"
+bright2 = "9fe044"
+bright3 = "faba4a"
+bright4 = "8db0ff"
+bright5 = "c7a9ff"
+bright6 = "a4daff"
+bright7 = "c0caf5"
+selection_foreground = "c0caf5"
+selection_background = "33467c"
+cursor_bg = "c0caf5"
+cursor_fg = "15161e"
+urls = "7aa2f7"
+
+[fonts]
+interface = "Geist 11"
+document = "Geist 11"
+monospace = "GeistMono Nerd Font 11"
+ui_family = "Geist"
+mono_family = "GeistMono Nerd Font"
+waybar_size = 13
+terminal_size = 14
+fuzzel_size = 14
+
+[gtk]
+theme = "Adwaita"
+color_scheme = "prefer-dark"
+accent = "blue"
+icon_theme = "Adwaita"
+cursor_theme = "Banana"
+cursor_size = 24
+
+[assets]
+lock_image = ""
+wallpaper = ""

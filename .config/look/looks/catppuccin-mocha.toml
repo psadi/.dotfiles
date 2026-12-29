@@ -1,0 +1,75 @@
+name = "Catppuccin Mocha"
+variant = "dark"
+
+# Palette from iTerm2-Color-Schemes: schemes/Catppuccin Mocha.itermcolors
+[colors]
+bg = "1e1e2e"
+bg_dark = "14141e"
+bg_alt = "2a2b3c"
+bg_high = "36384a"
+fg = "cdd6f4"
+fg_dim = "aeb5d0"
+muted = "7e839b"
+faint = "5b5e73"
+border = "3e3f52"
+accent = "89b4fa"
+accent_fg = "1e1e2e"
+blue = "89b4fa"
+cyan = "94e2d5"
+key_hl = "94e2d5"
+green = "a6e3a1"
+yellow = "f9e2af"
+orange = "f7c4ad"
+red = "f38ba8"
+magenta = "f5c2e7"
+selection = "3a3b4e"
+selection_fg = "cdd6f4"
+black = "000000"
+white = "a6adc8"
+
+[terminal]
+background = "1e1e2e"
+foreground = "cdd6f4"
+regular0 = "45475a"
+regular1 = "f38ba8"
+regular2 = "a6e3a1"
+regular3 = "f9e2af"
+regular4 = "89b4fa"
+regular5 = "f5c2e7"
+regular6 = "94e2d5"
+regular7 = "bac2de"
+bright0 = "585b70"
+bright1 = "f7aec2"
+bright2 = "c2ecbf"
+bright3 = "fcd682"
+bright4 = "aeccfc"
+bright5 = "f398da"
+bright6 = "b1eae1"
+bright7 = "a6adc8"
+selection_foreground = "1e1e2e"
+selection_background = "f5e0dc"
+cursor_bg = "f5e0dc"
+cursor_fg = "1e1e2e"
+urls = "89b4fa"
+
+[fonts]
+interface = "Geist 11"
+document = "Geist 11"
+monospace = "GeistMono Nerd Font 11"
+ui_family = "Geist"
+mono_family = "GeistMono Nerd Font"
+waybar_size = 13
+terminal_size = 14
+fuzzel_size = 14
+
+[gtk]
+theme = "Adwaita"
+color_scheme = "prefer-dark"
+accent = "blue"
+icon_theme = "Adwaita"
+cursor_theme = "Banana"
+cursor_size = 24
+
+[assets]
+lock_image = ""
+wallpaper = ""

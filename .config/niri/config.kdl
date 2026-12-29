@@ -3,6 +3,9 @@
 // Validate before logout:  niri validate -c ~/.config/niri/config.kdl
 // vim: ft=kdl sw=4 ts=4 et
 
+// Theme tokens rendered by `look refresh` (colours, focus ring, borders).
+include "look.kdl"
+
 // ── Input ────────────────────────────────────────────────────────────────────
 input {
     keyboard {
@@ -17,18 +20,21 @@ input {
 }
 
 // ── Outputs ──────────────────────────────────────────────────────────────────
-// Layout: DP-1 (external) sits above eDP-1 (laptop), centred horizontally.
+// Layout: DP-2 (external) sits above eDP-1 (laptop), centred horizontally.
 // Positions are logical pixels; eDP-1 is 1920/1.25 = 1536 wide (960 tall),
-// DP-1 is 2560 wide, so x = (1536 - 2560) / 2 = -512.
+// DP-2 is 2560 wide, so x = (1536 - 2560) / 2 = -512.
+// VRR needs the monitor on DisplayPort: the Samsung's HDMI input exposes
+// only 1440p@144 (and no VRR) through the dock.
 output "eDP-1" {
     scale 1.25
     position x=0 y=0
     variable-refresh-rate
 }
 
-output "DP-1" {
+output "DP-2" {
     scale 1
     position x=-512 y=-1440
+    variable-refresh-rate
 }
 
 // Screenshots land here (niri expands %-style strftime).
@@ -122,15 +128,16 @@ binds {
     Mod+Shift+Up    { move-window-up; }
     Mod+Shift+Right { move-column-right; }
 
-    // Workspaces 1–4 (Mod+Shift+N moves the focused column)
+    // Workspaces 1–4 (Ctrl+Shift+N moves the focused column; Mod+Shift+3/4/5
+    // are macOS screenshot shortcuts)
     Mod+1 { focus-workspace 1; }
     Mod+2 { focus-workspace 2; }
     Mod+3 { focus-workspace 3; }
     Mod+4 { focus-workspace 4; }
-    Mod+Shift+1 { move-column-to-workspace 1; }
-    Mod+Shift+2 { move-column-to-workspace 2; }
-    Mod+Shift+3 { move-column-to-workspace 3; }
-    Mod+Shift+4 { move-column-to-workspace 4; }
+    Ctrl+Shift+1 { move-column-to-workspace 1; }
+    Ctrl+Shift+2 { move-column-to-workspace 2; }
+    Ctrl+Shift+3 { move-column-to-workspace 3; }
+    Ctrl+Shift+4 { move-column-to-workspace 4; }
     Ctrl+Mod+Up   { focus-workspace-up; }
     Ctrl+Mod+Down { focus-workspace-down; }
     Mod+Page_Down { focus-workspace-down; }
@@ -149,15 +156,13 @@ binds {
     Mod+Shift+Slash { show-hotkey-overlay; }
 
     // Screenshots (saved to ~/Pictures/Screenshots and copied to clipboard):
-    //   Print / Print Screen         -> full screen
-    //   Shift + Print / Print Screen -> select area, capture on release
-    //   Ctrl+Shift+Print / Print Scr -> interactive UI with full controls
-    Print            { screenshot-screen; }
-    Sys_Req          { screenshot-screen; }
-    Shift+Print      { spawn-sh "$HOME/.local/bin/niri-screenshot region"; }
-    Shift+Sys_Req    { spawn-sh "$HOME/.local/bin/niri-screenshot region"; }
-    Ctrl+Shift+Print   { spawn-sh "$HOME/.local/bin/niri-screenshot screenshot"; }
-    Ctrl+Shift+Sys_Req { spawn-sh "$HOME/.local/bin/niri-screenshot screenshot"; }
+    //   Mod+Shift+3 / Mod+Shift+5 / Print / Sys_Req -> full screen
+    //   Mod+Shift+4 -> select area, capture + copy on release
+    Mod+Shift+3 { screenshot-screen; }
+    Mod+Shift+4 { spawn-sh "$HOME/.local/bin/niri-screenshot region"; }
+    Mod+Shift+5 { screenshot-screen; }
+    Print       { screenshot-screen; }
+    Sys_Req     { screenshot-screen; }
 
     // Media / hardware keys
     XF86AudioRaiseVolume allow-when-locked=true { spawn-sh "$HOME/.local/bin/niri-volume up"; }
@@ -177,6 +182,7 @@ binds {
     Ctrl+Alt+C { spawn-sh "$HOME/.local/bin/niri-caffeine"; }
 
     // Session
+    Ctrl+Mod+Q  { spawn-sh "$HOME/.local/bin/niri-lock"; }
     Mod+Shift+Q { spawn-sh "$HOME/.local/bin/niri-lock"; }
     Mod+Shift+E { quit; }
 }

@@ -1,9 +1,9 @@
-/* Waybar — Kanagawa Wave
+/* Waybar — themed from the active look (see `look refresh`)
  * vim: ft=css sw=2 ts=2 et
  */
+@import "look.css";
 
 * {
-  font-family: "Geist", "GeistMono NF", "GeistMono Nerd Font", monospace;
   font-size: 13px;
   font-weight: 500;
   border: none;
@@ -12,44 +12,44 @@
 }
 
 window#waybar {
-  background: #1f1f28;
-  color: #dcd7ba;
+  background: @bg;
+  color: @fg;
 }
 
 #workspaces button {
   padding: 0 9px;
   margin: 0 1px;
-  color: #727169;
+  color: @muted;
   background: transparent;
   border-radius: 6px;
   min-width: 18px;
 }
 
 #workspaces button.focused {
-  color: #1f1f28;
-  background: #7e9cd8;
+  color: @accent_fg;
+  background: @accent;
 }
 
 #workspaces button.active {
-  color: #dcd7ba;
+  color: @fg;
 }
 
 #workspaces button.empty {
-  color: #54546d;
+  color: @faint;
 }
 
 #workspaces button.urgent {
-  color: #1f1f28;
-  background: #e82424;
+  color: @accent_fg;
+  background: @red;
 }
 
 #workspaces button:hover {
-  background: #2a2a37;
+  background: @bg_alt;
 }
 
 #window {
   padding: 0 10px;
-  color: #dcd7ba;
+  color: @fg;
 }
 
 #network,
@@ -61,42 +61,42 @@ window#waybar {
 #tray,
 #clock {
   padding: 0 10px;
-  color: #dcd7ba;
+  color: @fg;
 }
 
 #custom-caffeine.on {
-  color: #e6c384;
+  color: @yellow;
 }
 
 #custom-caffeine.off {
-  color: #727169;
+  color: @muted;
 }
 
 #pulseaudio.muted {
-  color: #e82424;
+  color: @red;
 }
 
 #network.disconnected {
-  color: #e82424;
+  color: @red;
 }
 
 #bluetooth.disabled,
 #bluetooth.off,
 #bluetooth.no-controller {
-  color: #727169;
+  color: @muted;
 }
 
 #battery.charging,
 #battery.plugged {
-  color: #98bb6c;
+  color: @green;
 }
 
 #battery.warning {
-  color: #e6c384;
+  color: @yellow;
 }
 
 #battery.critical {
-  color: #e82424;
+  color: @red;
 }
 
 #tray {
@@ -109,16 +109,16 @@ window#waybar {
 
 #tray > .needs-attention {
   -gtk-icon-effect: highlight;
-  background: #e82424;
+  background: @red;
   border-radius: 6px;
 }
 
 tooltip {
-  background: #1f1f28;
-  border: 1px solid #363646;
+  background: @bg;
+  border: 1px solid @border;
   border-radius: 6px;
 }
 
 tooltip label {
-  color: #dcd7ba;
+  color: @fg;
 }

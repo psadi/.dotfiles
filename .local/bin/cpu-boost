@@ -1,11 +1,29 @@
 #!/bin/sh
-# CPU boost: on with AC, off on battery. Called by udev on power_supply events.
+# Apply the AC/battery performance policy:
+#   AC      -> CPU boost on  + power-profiles-daemon "balanced"
+#   battery -> CPU boost off + power-profiles-daemon "power-saver"
+# Called by udev on power_supply AC events and by power-profile-auto.service
+# at boot (after power-profiles-daemon is ready).
 BOOST=/sys/devices/system/cpu/cpufreq/boost
 AC=/sys/class/power_supply/AC/online
 
-[ -w "$BOOST" ] || exit 0
 if [ "$(cat "$AC" 2>/dev/null)" = "1" ]; then
-    echo 1 > "$BOOST"
+    online=1
+    profile=balanced
 else
-    echo 0 > "$BOOST"
+    online=0
+    profile=power-saver
 fi
+
+if [ -w "$BOOST" ]; then
+    echo "$online" > "$BOOST" 2>/dev/null || true
+fi
+
+BUSCTL=
+for candidate in /usr/sbin/busctl /usr/bin/busctl; do
+    [ -x "$candidate" ] && BUSCTL=$candidate && break
+done
+[ -n "$BUSCTL" ] || exit 0
+
+"$BUSCTL" set-property net.hadess.PowerProfiles /net/hadess/PowerProfiles \
+    net.hadess.PowerProfiles ActiveProfile s "$profile" >/dev/null 2>&1 || true

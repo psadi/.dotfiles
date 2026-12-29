@@ -222,6 +222,8 @@ configure_gsettings() {
   gsettings set org.gnome.desktop.interface cursor-theme 'Banana' || true
   gsettings set org.gnome.desktop.interface show-battery-percentage true || true
   gsettings set org.gnome.desktop.interface icon-theme 'Adwaita' || true
+  # Nautilus: always show the editable location bar (Ctrl+L then Ctrl+C copies path)
+  gsettings set org.gnome.nautilus.preferences always-use-location-entry true || true
 }
 
 configure_default_apps() {
@@ -257,8 +259,9 @@ EOF
 
 general_system_tweaks() {
   # Reference: https://wiki.cachyos.org/configuration/general_system_tweaks
-  sudo cpupower frequency-set -g powersave
-  echo balance_power | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference
+  # CPU governor/EPP/platform profile are managed by power-profiles-daemon
+  # via cpu-boost (AC: balanced, battery: power-saver); don't hardcode
+  # powersave here or it overrides the AC profile after every bootstrap.
   if ! grep -q "active" /sys/devices/system/cpu/amd_pstate/status 2>/dev/null; then
     echo active | sudo tee /sys/devices/system/cpu/amd_pstate/status
   fi
@@ -286,15 +289,34 @@ general_system_tweaks() {
 configure_power_tweaks() {
   echo "Configuring battery/power tweaks"
 
-  # CPU boost off on battery, on with AC. Install to /usr/local/bin so udev
-  # does not depend on $HOME being available during early boot.
+  # CPU boost + power profile by power source (AC: balanced, battery:
+  # power-saver). Install to /usr/local/bin so udev does not depend on
+  # $HOME being available during early boot.
   sudo install -Dm755 "${HOME}/.local/bin/cpu-boost" /usr/local/bin/cpu-boost
   sudo tee /etc/udev/rules.d/60-cpu-boost.rules >/dev/null <<'EOF'
-# Toggle CPU boost on AC changes.
+# Apply AC/battery CPU boost + power profile on power source changes.
 SUBSYSTEM=="power_supply", KERNEL=="AC", ACTION=="add|change", RUN+="/usr/local/bin/cpu-boost"
 EOF
   sudo udevadm control --reload-rules
   sudo udevadm trigger --subsystem-match=power_supply
+
+  # Re-apply the policy at boot after power-profiles-daemon is ready.
+  sudo tee /etc/systemd/system/power-profile-auto.service >/dev/null <<'EOF'
+[Unit]
+Description=Auto-select power profile (AC balanced / battery power-saver)
+After=power-profiles-daemon.service
+Wants=power-profiles-daemon.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/cpu-boost
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  sudo systemctl daemon-reload
+  sudo systemctl enable --now power-profile-auto.service || true
 
   # Audio codec runtime power save
   echo 'options snd_hda_intel power_save=1' | sudo tee /etc/modprobe.d/audio-power.conf >/dev/null
@@ -323,9 +345,9 @@ EOF
     echo 80 | sudo tee /sys/class/power_supply/BAT0/charge_control_end_threshold >/dev/null
   fi
 
-  # Power profile used on this setup
-  busctl set-property net.hadess.PowerProfiles /net/hadess/PowerProfiles \
-    net.hadess.PowerProfiles ActiveProfile s power-saver 2>/dev/null || true
+  # Apply the current AC/battery policy immediately (AC: balanced,
+  # battery: power-saver).
+  sudo /usr/local/bin/cpu-boost || true
 }
 
 # AFK server mode: closing the lid keeps the machine running (that is the
@@ -473,6 +495,10 @@ configure_theme
 configure_gsettings
 configure_default_apps
 stow_link
+# Render the active look (Kanagawa by default) into every app config.
+if command -v look >/dev/null 2>&1; then
+  look refresh --no-reload || echo "look refresh failed; continuing"
+fi
 configure_login
 configure_power_tweaks
 configure_afk_server

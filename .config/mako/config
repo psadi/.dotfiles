@@ -1,9 +1,6 @@
-# mako — Kanagawa Wave
+# mako — themed from the active look (see `look refresh`)
 # vim: ft=config sw=2 ts=2 et
-font=Geist 11
-background-color=#1f1f28
-text-color=#dcd7ba
-border-color=#7e9cd8
+include=~/.config/mako/look.conf
 border-size=2
 border-radius=8
 padding=10

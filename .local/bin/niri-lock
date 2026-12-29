@@ -1,20 +1,31 @@
 #!/usr/bin/env bash
-# Kanagawa-themed session lock for niri (swaylock).
-# Shows a lock symbol on a plain Kanagawa background; no text.
+# Session lock for niri (swaylock), themed from the active look.
+# Shows a lock symbol on a plain background; no text.
 set -euo pipefail
 
-exec swaylock -f \
-  --image "$HOME/.local/share/backgrounds/lock-kanagawa.png" \
-  --scaling fill \
-  --text-color dcd7ba \
-  --inside-color 1f1f28cc \
-  --ring-color 363646 \
-  --ring-ver-color 7e9cd8 \
-  --ring-wrong-color e82424 \
-  --key-hl-color 7aa89f \
-  --bs-hl-color e82424 \
-  --line-color 00000000 \
-  --separator-color 00000000 \
-  --font "Geist" \
-  --indicator-radius 120 \
+# shellcheck source=/dev/null
+[ -r "$HOME/.config/look/look.env" ] && . "$HOME/.config/look/look.env"
+
+img="${LOOK_LOCK_IMAGE:-$HOME/.local/share/backgrounds/lock-kanagawa.png}"
+args=(
+  --text-color "${LOOK_FG:-dcd7ba}"
+  --inside-color "${LOOK_BG:-1f1f28}cc"
+  --ring-color "${LOOK_BG_HIGH:-363646}"
+  --ring-ver-color "${LOOK_ACCENT:-7e9cd8}"
+  --ring-wrong-color "${LOOK_RED:-e82424}"
+  --key-hl-color "${LOOK_KEY_HL:-7aa89f}"
+  --bs-hl-color "${LOOK_RED:-e82424}"
+  --line-color 00000000
+  --separator-color 00000000
+  --font "${LOOK_UI_FAMILY:-Geist}"
+  --indicator-radius 120
   --indicator-thickness 8
+)
+
+if [ -f "$img" ]; then
+  args+=(--image "$img" --scaling fill)
+else
+  args+=(--color "${LOOK_BG:-1f1f28}")
+fi
+
+exec swaylock -f "${args[@]}"

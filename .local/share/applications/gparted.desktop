@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=GParted
+GenericName=Partition Editor
+X-GNOME-FullName=GParted Partition Editor
+Comment=Create, reorganize, and delete partitions
+Exec=/home/adithyaps/.local/bin/gparted %f
+Icon=gparted
+Terminal=false
+Type=Application
+Categories=GNOME;System;Filesystem;
+Keywords=Partition;GParted;
+StartupNotify=true

@@ -1,0 +1,75 @@
+name = "Poimandres"
+variant = "dark"
+
+# Palette from iTerm2-Color-Schemes: schemes/Poimandres.itermcolors
+[colors]
+bg = "1a1e28"
+bg_dark = "11141a"
+bg_alt = "242834"
+bg_high = "2e323f"
+fg = "a6accd"
+fg_dim = "8d92af"
+muted = "676c83"
+faint = "4b5062"
+border = "333846"
+accent = "89ddff"
+accent_fg = "1a1e28"
+blue = "89ddff"
+cyan = "add7ff"
+key_hl = "add7ff"
+green = "5de4c7"
+yellow = "fffac2"
+orange = "efc7b5"
+red = "d0679d"
+magenta = "fcc5e9"
+selection = "303542"
+selection_fg = "a6accd"
+black = "000000"
+white = "ffffff"
+
+[terminal]
+background = "1a1e28"
+foreground = "a6accd"
+regular0 = "1a1e28"
+regular1 = "d0679d"
+regular2 = "5de4c7"
+regular3 = "fffac2"
+regular4 = "89ddff"
+regular5 = "fcc5e9"
+regular6 = "add7ff"
+regular7 = "ffffff"
+bright0 = "a6accd"
+bright1 = "d0679d"
+bright2 = "5de4c7"
+bright3 = "fffac2"
+bright4 = "add7ff"
+bright5 = "fae4fc"
+bright6 = "89ddff"
+bright7 = "ffffff"
+selection_foreground = "1a1e28"
+selection_background = "a6accd"
+cursor_bg = "ffffff"
+cursor_fg = "1a1e29"
+urls = "89ddff"
+
+[fonts]
+interface = "Geist 11"
+document = "Geist 11"
+monospace = "GeistMono Nerd Font 11"
+ui_family = "Geist"
+mono_family = "GeistMono Nerd Font"
+waybar_size = 13
+terminal_size = 14
+fuzzel_size = 14
+
+[gtk]
+theme = "Poimandres-Dark"
+color_scheme = "prefer-dark"
+accent = "blue"
+icon_theme = "Adwaita"
+cursor_theme = "Banana"
+cursor_size = 24
+
+[assets]
+lock_image = ""
+wallpaper = ""

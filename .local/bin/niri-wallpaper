@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Static wallpaper for niri (swaybg).
+# Static wallpaper for niri (swaybg), optionally themed from the active look.
 set -euo pipefail
 
-img="${NIRI_WALLPAPER:-$HOME/Pictures/2.jpg}"
+# shellcheck source=/dev/null
+[ -r "$HOME/.config/look/look.env" ] && . "$HOME/.config/look/look.env"
+
+img="${NIRI_WALLPAPER:-${LOOK_WALLPAPER:-$HOME/Pictures/2.jpg}}"
 [ -f "$img" ] || img="$HOME/.local/share/backgrounds/niri-wallpaper.jpg"
 [ -f "$img" ] || img="$HOME/Pictures/wal.jpg"
 if [ ! -f "$img" ]; then

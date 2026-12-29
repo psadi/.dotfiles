@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Copy the selected file/folder path(s) to the clipboard.
+# With no selection (right-click on empty space), copy the current folder path.
+set -euo pipefail
+
+if [ "$#" -gt 0 ]; then
+    printf '%s\n' "$@" | wl-copy
+    exit 0
+fi
+
+uri="${NAUTILUS_SCRIPT_CURRENT_URI:-}"
+[ -n "$uri" ] || exit 0
+python3 - "$uri" <<'PY' | wl-copy
+import sys, urllib.parse
+u = urllib.parse.urlparse(sys.argv[1])
+print(urllib.parse.unquote(u.path))
+PY
