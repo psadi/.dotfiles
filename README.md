@@ -1,7 +1,7 @@
 # psadi/.dotfiles
 
 Niri (Wayland) desktop for Arch/CachyOS — Kanagawa theme, Geist fonts, Waybar,
-fuzzel, foot, Nautilus, and Docker for containers.
+fuzzel, foot, Nautilus, and rootless Podman (Hermes quadlet) for containers.
 
 ## Bootstrap
 
@@ -12,8 +12,9 @@ cd ~/.dotfiles
 ```
 
 `bootstrap.sh` installs packages from `packages.json` with `pacman`, enables
-Docker, installs Geist and GeistMono Nerd Font from their upstream releases,
-applies the Kanagawa theme, and links the dotfiles with GNU Stow.
+system services, installs Geist and GeistMono Nerd Font from their upstream
+releases, applies the active look (default Kanagawa), and links the dotfiles
+with GNU Stow.
 
 Key binds: `Super+Enter` opens foot, `Super+Shift+N` opens Nautilus, `Super+Escape`
 opens the niri menu.
@@ -21,7 +22,7 @@ opens the niri menu.
 ## Themes (looks)
 
 The desktop is themed from one token set via `look` (inspired by Regolith's
-look system), currently **Graphite** (from the iTerm2-Color-Schemes palette).
+look system), currently **Poimandres** (from the iTerm2-Color-Schemes palette).
 Shipped looks live in `.config/look/looks/` (`graphite`, `kanagawa`,
 `gruvbox`, `poimandres`, `catppuccin-mocha`, `tokyonight`); personal looks go
 in `~/.local/share/looks/<name>.toml`.
@@ -65,6 +66,8 @@ The laptop is set up to stay reachable when left alone. `bootstrap.sh`'s
 - **Telegram pings:** `battery-notify` (udev) sends AC/battery, 20% and 5%
   messages. Fill `/etc/battery-notify.env` with `TELEGRAM_BOT_TOKEN` and
   `TELEGRAM_CHAT_ID`; until then it is a silent no-op.
-- **Hermes:** `hermes-run` starts the pinned gateway container on loopback only,
-  with a 60s stop timeout so SQLite flushes before shutdown/update.
-- Daily charge cap is 75/80%; use `battery-charge-limit full` before travel.
+- **Hermes:** a rootless Podman quadlet (`hermes.service`, defined in
+  `.config/containers/systemd/hermes.container`) runs the pinned gateway
+  container on loopback only.
+- Daily charge cap is 75/80%; use `battery-charge-limit full` before travel and
+  `battery-charge-limit normal` afterwards.

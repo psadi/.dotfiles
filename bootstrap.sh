@@ -48,7 +48,6 @@ configure_user_shell() {
 
 configure_systemd_services() {
   local system_services=(
-    docker
     ufw
     bluetooth
     NetworkManager
@@ -99,16 +98,6 @@ configure_systemd_services() {
       sudo systemctl restart bluetooth || true
     fi
   fi
-}
-
-configure_docker() {
-  echo "Configuring Docker"
-  # Group membership lets the user talk to the daemon without sudo; it takes
-  # effect on the next login.
-  sudo usermod -aG docker "${USER}"
-
-  # Containers are managed with docker compose and kept alive by their restart
-  # policy, so there is no systemd user unit for them.
 }
 
 configure_login() {
@@ -337,13 +326,9 @@ WantedBy=multi-user.target
 EOF
   sudo systemctl daemon-reload
 
-  # Battery charge threshold
-  if [ -e /sys/class/power_supply/BAT0/charge_control_end_threshold ]; then
-    if [ -e /sys/class/power_supply/BAT0/charge_control_start_threshold ]; then
-      echo 75 | sudo tee /sys/class/power_supply/BAT0/charge_control_start_threshold >/dev/null
-    fi
-    echo 80 | sudo tee /sys/class/power_supply/BAT0/charge_control_end_threshold >/dev/null
-  fi
+  # Battery charge threshold (daily 75/80; afk --travel uses 'full')
+  sudo install -Dm755 "${HOME}/.dotfiles/.local/bin/battery-charge-limit" /usr/local/bin/battery-charge-limit
+  sudo /usr/local/bin/battery-charge-limit normal || true
 
   # Apply the current AC/battery policy immediately (AC: balanced,
   # battery: power-saver).
@@ -358,78 +343,20 @@ configure_afk_server() {
   echo "Configuring AFK server mode (lid close = keep running)"
 
   # 1. Lid: closing it never sleeps the machine, on AC or battery, docked or not.
-  sudo sed -i \
-    -e 's/^#\?[[:space:]]*HandleLidSwitch=.*/HandleLidSwitch=ignore/' \
-    -e 's/^#\?[[:space:]]*HandleLidSwitchExternalPower=.*/HandleLidSwitchExternalPower=ignore/' \
-    -e 's/^#\?[[:space:]]*HandleLidSwitchDocked=.*/HandleLidSwitchDocked=ignore/' \
-    /etc/systemd/logind.conf
+  sudo mkdir -p /etc/systemd/logind.conf.d
+  sudo tee /etc/systemd/logind.conf.d/10-lid-ignore.conf >/dev/null <<'LIDEOF'
+[Login]
+HandleLidSwitch=ignore
+HandleLidSwitchExternalPower=ignore
+HandleLidSwitchDocked=ignore
+LIDEOF
   # Takes effect after: sudo systemctl restart systemd-logind (or a reboot)
 
   # 2. battery-notify: direct Telegram ping on power events, independent of
-  #    Hermes. Silently no-ops until /etc/battery-notify.env is filled in.
-  mkdir -p "${HOME}/.local/bin"
-  cat > "${HOME}/.local/bin/battery-notify" <<'EOF'
-#!/bin/sh
-# Host-level Telegram ping on battery events (works while Hermes is frozen).
-# Needs /etc/battery-notify.env: TELEGRAM_BOT_TOKEN=... TELEGRAM_CHAT_ID=...
-ENV=/etc/battery-notify.env
-[ -r "$ENV" ] && . "$ENV"
-[ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ] || exit 0
-
-CURL=
-for c in /usr/bin/curl /usr/sbin/curl; do
-  [ -x "$c" ] && CURL=$c && break
-done
-[ -n "$CURL" ] || exit 0
-
-AC=/sys/class/power_supply/AC/online
-CAP=/sys/class/power_supply/BAT0/capacity
-[ -r "$AC" ] && [ -r "$CAP" ] || exit 0
-ONLINE=$(cat "$AC"); CAP=$(cat "$CAP")
-case "$ONLINE" in 0|1) ;; *) exit 0 ;; esac
-case "$CAP" in ''|*[!0-9]*) exit 0 ;; esac
-
-# One event at a time; udev can fire AC and BAT0 together.
-LOCK=/run/battery-notify.lock
-if FLOCK=$(command -v flock 2>/dev/null); then
-  exec 9>"$LOCK" 2>/dev/null || exit 0
-  "$FLOCK" -n 9 2>/dev/null || exit 0
-fi
-
-ST=/run/battery-notify.state
-touch "$ST" 2>/dev/null || exit 0
-. "$ST"   # LAST_ONLINE, SENT_LOW, SENT_CRIT
-
-msg() {
-  "$CURL" -fsS -m 10 -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
-    --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" --data-urlencode "text=$1" >/dev/null 2>&1 || true
-}
-
-if [ "$ONLINE" = 1 ]; then
-  [ "${LAST_ONLINE:-0}" = 1 ] || msg "🔌 On AC."
-  printf 'LAST_ONLINE=1\nSENT_LOW=0\nSENT_CRIT=0\n' > "$ST"
-  exit 0
-fi
-
-[ "${LAST_ONLINE:-1}" = 1 ] && msg "⚡ On battery, ${CAP}%."
-if [ "$CAP" -le 5 ]; then
-  [ "${SENT_CRIT:-0}" = 0 ] && {
-    msg "🪫 ${CAP}% — hibernating soon."
-    printf 'LAST_ONLINE=0\nSENT_LOW=1\nSENT_CRIT=1\n' > "$ST"
-  }
-elif [ "$CAP" -le 20 ]; then
-  [ "${SENT_LOW:-0}" = 0 ] && {
-    msg "🔋 Battery ${CAP}%."
-    printf 'LAST_ONLINE=0\nSENT_LOW=1\nSENT_CRIT=0\n' > "$ST"
-  }
-else
-  printf 'LAST_ONLINE=0\n' > "$ST"
-fi
-exit 0
-EOF
-  chmod +x "${HOME}/.local/bin/battery-notify"
+  #    Hermes. Script lives in the dotfiles; silently no-ops until
+  #    /etc/battery-notify.env is filled in.
 # udev can fire before /home is mounted; keep the executable on the root fs.
-sudo install -Dm755 "${HOME}/.local/bin/battery-notify" /usr/local/bin/battery-notify
+  sudo install -Dm755 "${HOME}/.dotfiles/.local/bin/battery-notify" /usr/local/bin/battery-notify
 
   # 3. Fire on every power supply event.
   sudo tee /etc/udev/rules.d/99-battery-notify.rules >/dev/null <<EOF
@@ -502,7 +429,6 @@ fi
 configure_login
 configure_power_tweaks
 configure_afk_server
-configure_docker
 configure_systemd_services
 configure_power_key
 configure_io_scheduler

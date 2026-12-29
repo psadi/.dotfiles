@@ -5,6 +5,15 @@ set -euo pipefail
 notify() { command -v notify-send >/dev/null 2>&1 && notify-send -a niri "$1" "${2:-}" || true; }
 pick() { fuzzel --dmenu --prompt "${1:-}> " --lines 15; }
 
+if [ "${1:-}" = "toggle" ]; then
+    if [ "$(nmcli radio wifi 2>/dev/null || echo off)" = "enabled" ]; then
+        nmcli radio wifi off; notify "Wi-Fi off"
+    else
+        nmcli radio wifi on; notify "Wi-Fi on"
+    fi
+    exit 0
+fi
+
 if [ "$(nmcli radio wifi 2>/dev/null || echo off)" != "enabled" ]; then
     choice=$(printf '%s\n' "Turn Wi-Fi on" "Back" | pick "wifi") || exit 0
     if [ "$choice" = "Turn Wi-Fi on" ]; then nmcli radio wifi on; notify "Wi-Fi on"; fi

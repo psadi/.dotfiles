@@ -5,6 +5,15 @@ set -euo pipefail
 notify() { command -v notify-send >/dev/null 2>&1 && notify-send -a niri "$1" "${2:-}" || true; }
 pick() { fuzzel --dmenu --prompt "${1:-}> " --lines 15; }
 
+if [ "${1:-}" = "toggle" ]; then
+    if bluetoothctl show 2>/dev/null | grep -q 'Powered: yes'; then
+        bluetoothctl power off >/dev/null; notify "Bluetooth off"
+    else
+        bluetoothctl power on >/dev/null; notify "Bluetooth on"
+    fi
+    exit 0
+fi
+
 if ! bluetoothctl show 2>/dev/null | grep -q 'Powered: yes'; then
     choice=$(printf '%s\n' "Turn Bluetooth on" "Back" | pick "bluetooth") || exit 0
     if [ "$choice" = "Turn Bluetooth on" ]; then bluetoothctl power on >/dev/null; notify "Bluetooth on"; fi

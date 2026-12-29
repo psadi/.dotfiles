@@ -486,9 +486,9 @@ cmd_on() {
   fi
 
   head_ "BATTERY"
-  if have battery-charge-limit; then
+  if have battery-charge-limit || [ -x "$HOME/.local/bin/battery-charge-limit" ]; then
     if [ "$TRAVEL" -eq 1 ]; then
-      if run asroot battery-charge-limit full; then
+      if run asroot "$HOME/.local/bin/battery-charge-limit" full; then
         ok "charge limit 95/100 (travel top-up)"
       else
         warn "could not set charge limit to full"
@@ -499,7 +499,7 @@ cmd_on() {
         warn "not on AC - plug in to reach 100%"
       fi
     else
-      run asroot battery-charge-limit normal >/dev/null 2>&1 || true
+      run asroot "$HOME/.local/bin/battery-charge-limit" normal >/dev/null 2>&1 || true
       note "charge limit at daily 75/80 (use --travel to top up)"
     fi
   else
@@ -565,9 +565,9 @@ cmd_off() {
   fi
 
   if [ "$(state_get charge_travel)" = "1" ]; then
-    if have battery-charge-limit; then
+    if have battery-charge-limit || [ -x "$HOME/.local/bin/battery-charge-limit" ]; then
       prime_sudo
-      run asroot battery-charge-limit normal && ok "charge limit restored to 75/80"
+      run asroot "$HOME/.local/bin/battery-charge-limit" normal && ok "charge limit restored to 75/80"
     fi
   fi
 

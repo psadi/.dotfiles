@@ -47,7 +47,7 @@ choice=$(
         "Tools ▸ System monitor (btm)${ICON}utilities-system-monitor" \
         "Tools ▸ Calendar${ICON}x-office-calendar" \
         "Tools ▸ Screenshot (area)${ICON}camera-photo" \
-        "Tools ▸ Disk manager (gparted)${ICON}drive-harddisk" \
+        "Tools ▸ Disk manager (Disks)${ICON}drive-harddisk" \
         "Tools ▸ Keybindings (nvim)${ICON}preferences-desktop-keyboard" \
     | fuzzel --dmenu --prompt "niri> " --lines 20
 ) || exit 0
@@ -60,9 +60,9 @@ case "$item" in
     "Browser"*)             brave-origin ;;
     "Terminal"*)            footclient ;;
     "Files"*)               nautilus ;;
-    "Wi-Fi toggle"*)        if [ "$(wifi_state)" = on ]; then nmcli radio wifi off; notify "Wi-Fi off"; else nmcli radio wifi on; notify "Wi-Fi on"; fi ;;
+    "Wi-Fi toggle"*)        "$HOME/.local/bin/niri-wifi-menu" toggle ;;
     "Wi-Fi connect"*)       "$HOME/.local/bin/niri-wifi-menu" ;;
-    "Bluetooth toggle"*)    if [ "$(bt_state)" = on ]; then bluetoothctl power off >/dev/null; notify "Bluetooth off"; else bluetoothctl power on >/dev/null; notify "Bluetooth on"; fi ;;
+    "Bluetooth toggle"*)    "$HOME/.local/bin/niri-bt-menu" toggle ;;
     "Bluetooth devices"*)   "$HOME/.local/bin/niri-bt-menu" ;;
     "Airplane"*)            if [ "$(airplane_state)" = on ]; then rfkill unblock all; notify "Airplane off"; else rfkill block all; notify "Airplane on"; fi ;;
     "Caffeine"*)            "$HOME/.local/bin/niri-caffeine" ;;
@@ -84,15 +84,15 @@ case "$item" in
         "$HOME/.local/bin/niri-power-profile" set "$next" >/dev/null 2>&1 && notify "Power profile" "$next" ;;
     "Power menu"*)          "$HOME/.local/bin/niri-power-menu" ;;
     "Suspend")              systemctl suspend ;;
-    "Hibernate")            "$HOME/.local/bin/niri-confirm-power" hibernate ;;
+    "Hibernate")            "$HOME/.local/bin/niri-power-menu" --confirm hibernate ;;
     "Lock")                 "$HOME/.local/bin/niri-lock" ;;
     "Log out")              niri msg action quit ;;
-    "Reboot…")              "$HOME/.local/bin/niri-confirm-power" reboot ;;
-    "Power off…")           "$HOME/.local/bin/niri-confirm-power" poweroff ;;
+    "Reboot…")              "$HOME/.local/bin/niri-power-menu" --confirm reboot ;;
+    "Power off…")           "$HOME/.local/bin/niri-power-menu" --confirm poweroff ;;
     "Clipboard"*)           cliphist list | fuzzel --dmenu --prompt 'clipboard> ' | cliphist decode | wl-copy ;;
     "System monitor"*)      niri-term btm ;;
     "Calendar"*)            gsimplecal ;;
-    "Screenshot"*)          "$HOME/.local/bin/niri-screenshot" screenshot ;;
-    "Disk manager"*)        gparted ;;
+    "Screenshot"*)          "$HOME/.local/bin/niri-screenshot" region ;;
+    "Disk manager"*)        gnome-disks ;;
     "Keybindings"*)         niri-term nvim "$HOME/.config/niri/config.kdl" ;;
 esac

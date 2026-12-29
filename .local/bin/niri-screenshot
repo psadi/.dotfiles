@@ -1,37 +1,14 @@
 #!/usr/bin/env bash
-# Screenshot helper for niri.
-# Usage: niri-screenshot [region|screenshot|screenshot-window|screenshot-screen]
-#   region - slurp area select; capture and copy on mouse release (no confirm)
-#   others - forward to niri's built-in screenshot actions and copy the result
+# Region screenshot via slurp + grim; saves to ~/Pictures/Screenshots and copies to clipboard.
+# Full-screen/window/UI captures use niri's built-in actions directly in config.kdl.
 set -euo pipefail
 
-action="${1:-screenshot}"
 dir="${XDG_PICTURES_DIR:-$HOME/Pictures}/Screenshots"
 mkdir -p "$dir"
 
-if [ "$action" = "region" ]; then
-    geometry=$(slurp) || exit 0
-    [ -n "$geometry" ] || exit 0
-    shot="$dir/$(date +'Screenshot from %Y-%m-%d %H-%M-%S.png')"
-    grim -g "$geometry" "$shot"
-    wl-copy < "$shot"
-    if command -v notify-send >/dev/null 2>&1; then
-        notify-send -a niri "Screenshot" "Copied to clipboard"
-    fi
-    exit 0
-fi
-
-before=$(ls -1t "$dir"/*.png 2>/dev/null | head -1 || true)
-
-niri msg action "$action"
-
-# niri's screenshot UI is interactive/asynchronous; wait for the new file.
-for _ in $(seq 1 600); do
-    newest=$(ls -1t "$dir"/*.png 2>/dev/null | head -1 || true)
-    if [ -n "$newest" ] && [ "$newest" != "$before" ]; then
-        wl-copy < "$newest"
-        command -v notify-send >/dev/null 2>&1 && notify-send -a niri "Screenshot" "Copied to clipboard" || true
-        exit 0
-    fi
-    sleep 0.1
-done
+geometry=$(slurp) || exit 0
+[ -n "$geometry" ] || exit 0
+shot="$dir/$(date +'Screenshot from %Y-%m-%d %H-%M-%S.png')"
+grim -g "$geometry" "$shot"
+wl-copy < "$shot"
+command -v notify-send >/dev/null 2>&1 && notify-send -a niri "Screenshot" "Copied to clipboard" || true

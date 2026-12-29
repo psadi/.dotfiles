@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# audio-fix - make PipeWire/WirePlumber audio state deterministic.
+#
+# Why this exists:
+#   WirePlumber persists per-route volume/mute in ~/.local/state/wireplumber/
+#   default-routes and card profiles in default-profile. One bad state (a muted
+#   HDMI sink, the IEC958 "Digital Stereo" profile on a USB dongle headset) then
+#   survives every reboot and just looks like "volume says muted".
+#
+# What it fixes:
+#   1. Known-silent card profiles  -> analog profile (+ mic input)
+#   2. Any muted sink              -> unmuted
+#   3. Any sink below 30%          -> raised to 70% (never lowers anything)
+#   4. Muted real inputs           -> unmuted (monitor sources are skipped)
+#   5. Invalid/default source      -> a real capture device
+#   6. Missing default sink        -> best available sink
+#
+# Idempotent and safe to run at any time. Does NOT touch the default sink unless
+# the current one has disappeared, so it never fights a deliberate choice.
+
+set -uo pipefail
+
+log() { printf '[audio-fix] %s\n' "$*"; }
+
+command -v pactl >/dev/null 2>&1 || { log "pactl not found, nothing to do"; exit 0; }
+
+sink_list()   { pactl list sinks short   | awk '{print $2}'; }
+source_list() { pactl list sources short | awk '{print $2}'; }
+is_sink()     { sink_list   | grep -qxF -- "$1"; }
+is_source()   { source_list | grep -qxF -- "$1"; }
+
+# ---------------------------------------------------------------------------
+# 1. Card profiles known to produce silence
+# ---------------------------------------------------------------------------
+# These USB headsets advertise an IEC958 ("Digital Stereo / S/PDIF") profile
+# that PipeWire prefers by default. Their clock never advances on that profile,
+# so playback connects and stalls -> complete silence even when not muted.
+pactl list cards |
+  grep -E '^[[:space:]]+(Name|Active Profile):' |
+  awk '/Name:/ {n=$2} /Active Profile:/ {print n, $3}' |
+  while read -r card profile; do
+    case "$card" in
+      *JBL_JBL_FREE_WFH_Wireless*|*Rayking_MH137*)
+        want="output:analog-stereo+input:mono-fallback"
+        if [ "$profile" != "$want" ]; then
+          log "card $card: '$profile' -> '$want'"
+          pactl set-card-profile "$card" "$want" || log "  failed to switch profile"
+        fi
+        ;;
+    esac
+  done
+
+# Profiles add/remove nodes; let the graph settle before touching defaults.
+sleep 1
+
+# ---------------------------------------------------------------------------
+# 2 + 3. Sinks: unmute, and never leave one at an inaudible volume
+# ---------------------------------------------------------------------------
+sink_list | while read -r s; do
+  [ -n "$s" ] || continue
+  if [ "$(pactl get-sink-mute "$s" | awk '{print $2}')" = "yes" ]; then
+    log "unmute sink $s"
+    pactl set-sink-mute "$s" 0
+  fi
+  vol=$(pactl get-sink-volume "$s" | head -1 | grep -oE '[0-9]+%' | head -1 | tr -d '%')
+  if [ -n "${vol:-}" ] && [ "$vol" -lt 30 ]; then
+    log "sink $s at ${vol}% -> 70%"
+    pactl set-sink-volume "$s" 70%
+  fi
+done
+
+# ---------------------------------------------------------------------------
+# 4. Real inputs: unmute (monitor sources are loopbacks, not microphones)
+# ---------------------------------------------------------------------------
+source_list | while read -r s; do
+  [ -n "$s" ] || continue
+  case "$s" in *.monitor) continue ;; esac
+  if [ "$(pactl get-source-mute "$s" | awk '{print $2}')" = "yes" ]; then
+    log "unmute source $s"
+    pactl set-source-mute "$s" 0
+  fi
+done
+
+# ---------------------------------------------------------------------------
+# 5. Default source: must be a real capture device, never a monitor loopback
+# ---------------------------------------------------------------------------
+pick_source() {
+  avail=$(source_list | grep -v '\.monitor$')
+  [ -n "$avail" ] || return 0
+  # Internal mic first (usually the best), then headset, then webcam.
+  for pat in 'HiFi__Mic1__source' 'HiFi__Mic2__source' 'JBL.*(mono-fallback|analog-input)' 'Sonix'; do
+    m=$(printf '%s\n' "$avail" | grep -E "$pat" | head -1)
+    [ -n "$m" ] && { printf '%s\n' "$m"; return 0; }
+  done
+  printf '%s\n' "$avail" | head -1
+}
+
+default_src=$(pactl get-default-source 2>/dev/null || true)
+case "$default_src" in
+  ''|*.monitor) src_ok=0 ;;
+  *) is_source "$default_src" && src_ok=1 || src_ok=0 ;;
+esac
+if [ "$src_ok" -eq 0 ]; then
+  new_src=$(pick_source)
+  if [ -n "$new_src" ]; then
+    log "default source '${default_src:-none}' -> $new_src"
+    pactl set-default-source "$new_src"
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# 6. Default sink: only replace it if it no longer exists
+# ---------------------------------------------------------------------------
+default_sink=$(pactl get-default-sink 2>/dev/null || true)
+if [ -z "$default_sink" ] || ! is_sink "$default_sink"; then
+  new_sink=$(sink_list | grep -E 'JBL.*analog' | head -1)
+  [ -z "$new_sink" ] && new_sink=$(sink_list | grep -E 'HiFi__Speaker__sink' | head -1)
+  [ -z "$new_sink" ] && new_sink=$(sink_list | grep -E 'HDMI1' | head -1)
+  [ -z "$new_sink" ] && new_sink=$(sink_list | head -1)
+  if [ -n "$new_sink" ]; then
+    log "default sink '${default_sink:-none}' -> $new_sink"
+    pactl set-default-sink "$new_sink"
+  fi
+fi
+
+log "done"

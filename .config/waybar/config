@@ -37,7 +37,7 @@
     "tooltip-format-disconnected": "Disconnected",
     "tooltip-format-disabled": "Wi-Fi off",
     "on-click": "niri-wifi-menu",
-    "on-click-right": "niri-wifi-toggle"
+    "on-click-right": "niri-wifi-menu toggle"
   },
   "bluetooth": {
     "format": " {status}",
@@ -45,7 +45,7 @@
     "format-disabled": " off",
     "format-off": " off",
     "on-click": "niri-bt-menu",
-    "on-click-right": "niri-bt-toggle"
+    "on-click-right": "niri-bt-menu toggle"
   },
   "custom/btbattery": {
     "exec": "niri-bt-battery",

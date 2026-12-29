@@ -1,7 +1,6 @@
 [Unit]
 Description=Hermes personal assistant (Telegram + Composio)
-After=network-online.target
-Wants=network-online.target
+After=network.target
 RequiresMountsFor=/mnt/vol-1
 
 [Container]

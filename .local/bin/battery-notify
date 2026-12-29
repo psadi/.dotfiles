@@ -1,0 +1,57 @@
+#!/bin/sh
+# Host-level Telegram ping on battery events (works while Hermes is frozen).
+# Needs /etc/battery-notify.env: TELEGRAM_BOT_TOKEN=... TELEGRAM_CHAT_ID=...
+ENV=/etc/battery-notify.env
+[ -r "$ENV" ] && . "$ENV"
+[ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ] || exit 0
+
+CURL=
+for c in /usr/bin/curl /usr/sbin/curl; do
+  [ -x "$c" ] && CURL=$c && break
+done
+[ -n "$CURL" ] || exit 0
+
+AC=/sys/class/power_supply/AC/online
+CAP=/sys/class/power_supply/BAT0/capacity
+[ -r "$AC" ] && [ -r "$CAP" ] || exit 0
+ONLINE=$(cat "$AC"); CAP=$(cat "$CAP")
+case "$ONLINE" in 0|1) ;; *) exit 0 ;; esac
+case "$CAP" in ''|*[!0-9]*) exit 0 ;; esac
+
+# One event at a time; udev can fire AC and BAT0 together.
+LOCK=/run/battery-notify.lock
+if FLOCK=$(command -v flock 2>/dev/null); then
+  exec 9>"$LOCK" 2>/dev/null || exit 0
+  "$FLOCK" -n 9 2>/dev/null || exit 0
+fi
+
+ST=/run/battery-notify.state
+touch "$ST" 2>/dev/null || exit 0
+. "$ST"   # LAST_ONLINE, SENT_LOW, SENT_CRIT
+
+msg() {
+  "$CURL" -fsS -m 10 -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+    --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" --data-urlencode "text=$1" >/dev/null 2>&1 || true
+}
+
+if [ "$ONLINE" = 1 ]; then
+  [ "${LAST_ONLINE:-0}" = 1 ] || msg "🔌 On AC."
+  printf 'LAST_ONLINE=1\nSENT_LOW=0\nSENT_CRIT=0\n' > "$ST"
+  exit 0
+fi
+
+[ "${LAST_ONLINE:-1}" = 1 ] && msg "⚡ On battery, ${CAP}%."
+if [ "$CAP" -le 5 ]; then
+  [ "${SENT_CRIT:-0}" = 0 ] && {
+    msg "🪫 ${CAP}% — hibernating soon."
+    printf 'LAST_ONLINE=0\nSENT_LOW=1\nSENT_CRIT=1\n' > "$ST"
+  }
+elif [ "$CAP" -le 20 ]; then
+  [ "${SENT_LOW:-0}" = 0 ] && {
+    msg "🔋 Battery ${CAP}%."
+    printf 'LAST_ONLINE=0\nSENT_LOW=1\nSENT_CRIT=0\n' > "$ST"
+  }
+else
+  printf 'LAST_ONLINE=0\n' > "$ST"
+fi
+exit 0

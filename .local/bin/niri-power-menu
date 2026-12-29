@@ -1,8 +1,32 @@
 #!/usr/bin/env bash
 # Battery / power menu (fuzzel). Opened by clicking the battery in Waybar.
+# Usage: niri-power-menu [--confirm poweroff|reboot|hibernate]
 set -euo pipefail
 
 notify() { command -v notify-send >/dev/null 2>&1 && notify-send -a niri "$1" "${2:-}" || true; }
+
+confirm() {
+    local action="${1:?usage: niri-power-menu --confirm poweroff|reboot|hibernate}" label cmd
+    case "$action" in
+        poweroff)  label="Power off"; cmd=(systemctl poweroff) ;;
+        reboot)    label="Reboot";    cmd=(systemctl reboot) ;;
+        hibernate) label="Hibernate"; cmd=(systemctl hibernate) ;;
+        *) echo "usage: niri-power-menu --confirm poweroff|reboot|hibernate" >&2; exit 2 ;;
+    esac
+    local choice
+    choice=$(printf 'No\nYes\n' | fuzzel --dmenu --prompt "$label? " --lines 2) || exit 0
+    [ "$choice" = "Yes" ] || exit 0
+    if ! "${cmd[@]}"; then
+        local msg="See the journal for details."
+        [ "$action" = hibernate ] && msg="Check: journalctl -b -1 | grep -i hibernat"
+        notify "$label failed" "$msg"
+    fi
+}
+
+if [ "${1:-}" = "--confirm" ]; then
+    confirm "${2:-}"
+    exit 0
+fi
 
 bat=$(upower -e 2>/dev/null | grep -m1 BAT || true)
 if [ -n "$bat" ]; then
@@ -28,17 +52,14 @@ choice=$(
 ) || exit 0
 
 case "$choice" in
-    *"Battery:"*)
-        if [ -n "$bat" ]; then
-            notify "Battery" "$(upower -i "$bat" | grep -E 'state|percentage|time to|energy' | tr -s ' ' | paste -sd ' ' -)"
-        fi ;;
-    *"Performance") "$HOME/.local/bin/niri-power-profile" set performance; notify "Power profile" "performance" ;;
-    *"Balanced")    "$HOME/.local/bin/niri-power-profile" set balanced;    notify "Power profile" "balanced" ;;
-    *"Power saver") "$HOME/.local/bin/niri-power-profile" set power-saver; notify "Power profile" "power-saver" ;;
-    *"Sleep")       systemctl suspend ;;
-    *"Hibernate")   "$HOME/.local/bin/niri-confirm-power" hibernate ;;
-    *"Logout")      niri msg action quit ;;
-    *"Restart")     "$HOME/.local/bin/niri-confirm-power" reboot ;;
-    *"Shutdown")    "$HOME/.local/bin/niri-confirm-power" poweroff ;;
+    *"Battery:"*)    [ -n "$bat" ] && notify "Battery" "$(upower -i "$bat" | grep -E 'state|percentage|time to|energy' | tr -s ' ' | paste -sd ' ' -)" ;;
+    *"Performance")  "$HOME/.local/bin/niri-power-profile" set performance ; notify "Power profile" "performance" ;;
+    *"Balanced")     "$HOME/.local/bin/niri-power-profile" set balanced    ; notify "Power profile" "balanced" ;;
+    *"Power saver")  "$HOME/.local/bin/niri-power-profile" set power-saver ; notify "Power profile" "power-saver" ;;
+    *"Sleep")        systemctl suspend ;;
+    *"Hibernate")    confirm hibernate ;;
+    *"Logout")       niri msg action quit ;;
+    *"Restart")      confirm reboot ;;
+    *"Shutdown")     confirm poweroff ;;
     *) exit 0 ;;
 esac
