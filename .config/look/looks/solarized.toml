@@ -75,7 +75,7 @@ terminal_size = 14
 fuzzel_size = 14
 
 [gtk]
-theme = "Adwaita"
+theme = "Solarized-Dark"
 color_scheme = "prefer-dark"
 accent = "blue"
 icon_theme = "Adwaita"
