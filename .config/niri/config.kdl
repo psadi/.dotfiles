@@ -156,13 +156,14 @@ binds {
     Mod+Shift+Slash { show-hotkey-overlay; }
 
     // Screenshots (saved to ~/Pictures/Screenshots and copied to clipboard):
-    //   Mod+Shift+3 / Mod+Shift+5 / Print / Sys_Req -> full screen
+    //   Print / Sys_Req -> niri interactive screenshot tool (area/window/screen)
+    //   Mod+Shift+3 / Mod+Shift+5 -> full screen
     //   Mod+Shift+4 -> select area, capture + copy on release
     Mod+Shift+3 { screenshot-screen; }
     Mod+Shift+4 { spawn-sh "$HOME/.local/bin/niri-screenshot region"; }
     Mod+Shift+5 { screenshot-screen; }
-    Print       { screenshot-screen; }
-    Sys_Req     { screenshot-screen; }
+    Print       { screenshot; }
+    Sys_Req     { screenshot; }
 
     // Media / hardware keys
     XF86AudioRaiseVolume allow-when-locked=true { spawn-sh "$HOME/.local/bin/niri-volume up"; }
