@@ -10,4 +10,4 @@ info=$(bluetoothctl info "$mac" 2>/dev/null || true)
 pct=$(printf '%s\n' "$info" | sed -n 's/.*Battery Percentage.*(\([0-9][0-9]*\)).*/\1/p')
 [ -z "${pct:-}" ] && exit 0
 
-printf '\uF240\u2003%s%%\n' "$pct"
+printf '\uF293\u2003%s%%\n' "$pct"
