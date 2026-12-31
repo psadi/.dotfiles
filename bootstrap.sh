@@ -337,8 +337,8 @@ EOF
 
 # AFK server mode: closing the lid keeps the machine running (that is the
 # "call it a day" path). Hibernate stays only as UPower's low-battery emergency
-# exit (PercentageAction=3). Pings are host-level because Hermes itself is
-# frozen when the system hibernates.
+# exit (PercentageAction=3). Pings are host-level so they still fire when
+# the system hibernates.
 configure_afk_server() {
   echo "Configuring AFK server mode (lid close = keep running)"
 
@@ -352,9 +352,9 @@ HandleLidSwitchDocked=ignore
 LIDEOF
   # Takes effect after: sudo systemctl restart systemd-logind (or a reboot)
 
-  # 2. battery-notify: direct Telegram ping on power events, independent of
-  #    Hermes. Script lives in the dotfiles; silently no-ops until
-  #    /etc/battery-notify.env is filled in.
+  # 2. battery-notify: direct Telegram ping on power events. Script lives
+  #    in the dotfiles; silently no-ops until /etc/battery-notify.env is
+  #    filled in.
 # udev can fire before /home is mounted; keep the executable on the root fs.
   sudo install -Dm755 "${HOME}/.dotfiles/.local/bin/battery-notify" /usr/local/bin/battery-notify
 
@@ -366,10 +366,10 @@ EOF
   sudo udevadm control --reload-rules
   sudo udevadm trigger --subsystem-match=power_supply
 
-  # 4. Env file skeleton — fill once after Hermes Telegram setup, keep secret.
+  # 4. Env file skeleton — fill with your Telegram bot token/chat id; keep secret.
   if [ ! -f /etc/battery-notify.env ]; then
     sudo tee /etc/battery-notify.env >/dev/null <<'EOF'
-# Copy from ~/.hermes/.env after Hermes Telegram setup:
+# Fill in your Telegram bot token and chat id:
 #   TELEGRAM_BOT_TOKEN=<bot token>
 #   TELEGRAM_CHAT_ID=<your id, the value of TELEGRAM_ALLOWED_USERS>
 TELEGRAM_BOT_TOKEN=

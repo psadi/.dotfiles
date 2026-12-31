@@ -1,7 +1,7 @@
 # psadi/.dotfiles
 
 Niri (Wayland) desktop for Arch/CachyOS — Kanagawa theme, Geist fonts, Waybar,
-fuzzel, foot, Nautilus, and rootless Podman (Hermes quadlet) for containers.
+fuzzel, foot, Nautilus, and rootless Podman for containers.
 
 ## Bootstrap
 
@@ -66,8 +66,5 @@ The laptop is set up to stay reachable when left alone. `bootstrap.sh`'s
 - **Telegram pings:** `battery-notify` (udev) sends AC/battery, 20% and 5%
   messages. Fill `/etc/battery-notify.env` with `TELEGRAM_BOT_TOKEN` and
   `TELEGRAM_CHAT_ID`; until then it is a silent no-op.
-- **Hermes:** a rootless Podman quadlet (`hermes.service`, defined in
-  `.config/containers/systemd/hermes.container`) runs the pinned gateway
-  container on loopback only.
 - Daily charge cap is 75/80%; use `battery-charge-limit full` before travel and
   `battery-charge-limit normal` afterwards.

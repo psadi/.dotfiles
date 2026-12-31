@@ -35,16 +35,3 @@ Routing rules:
 4. Never do open-ended planning under `build`, and never edit files under `plan`.
 5. When the task type is ambiguous, plan first.
 6. The `plan` agent must not delegate to itself or start building.
-
-## Hermes handoff (repos under ~/agentspace)
-
-The Telegram agent (Hermes) coordinates work through a gitignored
-`<repo>/.hermes/` folder. When working in one of these repos:
-
-- Check `<repo>/.hermes/LOG.md` (tail) and `<repo>/.hermes/plans/` for pending
-  work before asking what to do; plans carry `status: planned` frontmatter.
-- When you pick up a plan, implement `<repo>/.hermes/plans/<slug>.md`, set its
-  status to `doing`, and append one line to LOG.md tagged `[opencode]`.
-- When finished, append `<ISO datetime> [opencode] implemented <slug> — <short
-  result>` to LOG.md. The human or Hermes marks it `done` after review.
-- `.hermes/` is globally gitignored — never commit or track it.

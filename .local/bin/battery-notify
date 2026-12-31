@@ -1,5 +1,5 @@
 #!/bin/sh
-# Host-level Telegram ping on battery events (works while Hermes is frozen).
+# Host-level Telegram ping on battery events.
 # Needs /etc/battery-notify.env: TELEGRAM_BOT_TOKEN=... TELEGRAM_CHAT_ID=...
 ENV=/etc/battery-notify.env
 [ -r "$ENV" ] && . "$ENV"
