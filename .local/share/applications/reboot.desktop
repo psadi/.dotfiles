@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Reboot
-Comment=Restart the system
-Exec=/home/adithyaps/.local/bin/niri-power-menu --confirm reboot
-Icon=view-refresh
-Terminal=false
-Categories=System;
-Keywords=restart;reboot;

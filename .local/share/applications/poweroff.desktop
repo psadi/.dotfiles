@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Power Off
-Comment=Shut down the system
-Exec=/home/adithyaps/.local/bin/niri-power-menu --confirm poweroff
-Icon=system-shutdown
-Terminal=false
-Categories=System;
-Keywords=shutdown;power;off;
